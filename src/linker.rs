@@ -1,4 +1,4 @@
-use crate::actor::{Actor, ActorHandle, Link, Message};
+use crate::actor::{Actor, ActorSystem, Link, Message};
 use crate::config::Config;
 use crate::error::Result;
 use crate::linkdb::LinkDb;
@@ -9,18 +9,19 @@ use tokio::time::{interval, Duration};
 use tracing::{debug, info};
 
 pub struct Linker {
-    link_db: Arc<LinkDb>,
-    crawler: ActorHandle,
+    actor_system: Arc<ActorSystem>,
     config: Config,
+    link_db: Arc<LinkDb>,
 }
 
 impl Linker {
-    pub fn new(link_db: Arc<LinkDb>, crawler: ActorHandle, config: Config) -> Self {
-        Self {
-            link_db,
-            crawler,
+    pub fn new(actor_system: Arc<ActorSystem>, config: Config) -> Result<Self> {
+        let link_db = Arc::new(LinkDb::new(&config.save_path)?);
+        Ok(Self {
+            actor_system,
             config,
-        }
+            link_db,
+        })
     }
 
     async fn select_links(&self, limit: usize) -> Result<Vec<Link>> {
@@ -64,8 +65,8 @@ impl Actor for Linker {
                     match self.select_links(self.config.link_batch_size).await {
                         Ok(links) if !links.is_empty() => {
                             info!("Linker selected {} links", links.len());
-                            if let Err(e) = self.crawler.send(Message::Links(links)).await {
-                                tracing::error!("Failed to send links to crawler: {}", e);
+                            if let Err(e) = self.actor_system.send("Crawler", Message::Links(links)).await {
+                                tracing::error!("Failed to send links to Crawler: {}", e);
                             }
                         }
                         Ok(_) => {

@@ -1,12 +1,17 @@
 use clap::{Parser, Subcommand};
-use rspider::{ActorSystem, Config, Result, Spider};
+use rspider::{Config, Result};
+use rspider::actor::{ActorSystem, Message};
+use rspider::crawler::Crawler;
+use rspider::extractor::Extractor;
+use rspider::linker::Linker;
 use rspider::linkdb::LinkDb;
 use rspider::pagedb::PageDb;
+use rspider::saver::Saver;
+use rspider::selector::Selector;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::Arc;
 use tokio::signal;
 use tracing::{debug, info, error};
 use tracing_subscriber::fmt;
@@ -105,9 +110,10 @@ async fn main() -> Result<()> {
     let config_path = resolve_path(root, &cli.config);
     let pid_path = resolve_path(root, &cli.pid);
     let save_path = resolve_path(root, &cli.save);
+    let log_path = resolve_path(root, &cli.log);
 
     match cli.command {
-        Commands::Run => run_spider(config_path, pid_path, save_path).await,
+        Commands::Run => run_spider(config_path, pid_path, save_path, log_path).await,
         Commands::Stop => stop_spider(pid_path).await,
         Commands::Links => list_links(config_path, save_path).await,
         Commands::Pages => list_pages(config_path, save_path).await,
@@ -115,9 +121,14 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf) -> Result<()> {
+async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf, log_path: PathBuf) -> Result<()> {
     info!("Loading config from: {:?}", config_path);
-    let config = Config::from_file(config_path.to_str().unwrap())?;
+    let mut config = Config::from_file(config_path.to_str().unwrap())?;
+    
+    // Override config paths with CLI arguments if provided
+    config.save_path = save_path.to_str().unwrap().to_string();
+    config.pid_path = pidfile.to_str().unwrap().to_string();
+    config.log_path = log_path.to_str().unwrap().to_string();
     
     debug!("Writing PID file: {:?}", pidfile);
     write_pidfile(&pidfile)?;
@@ -125,15 +136,51 @@ async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf) 
     debug!("Creating save directory: {:?}", save_path);
     fs::create_dir_all(&save_path)?;
     
-    // Create Spider as an actor
-    let spider = Spider::new(config, save_path.to_str().unwrap().to_string());
-    let spider_arc = Arc::new(spider);
+    // Create actor system
+    let actor_system = ActorSystem::new();
     
-    // Create actor system and spawn spider
-    let mut actor_system = ActorSystem::new();
-    let spider_handle = actor_system.spawn(spider_arc, 10);
+    // Prepare seed URLs
+    info!("Preparing {} seed URLs", config.seed_urls.len());
+    let now = chrono::Utc::now().timestamp();
+    let seed_links: Vec<rspider::actor::Link> = config.seed_urls.iter().map(|url| {
+        rspider::actor::Link {
+            url: url.clone(),
+            discovered_at: now,
+            last_crawled: None,
+        }
+    }).collect();
     
-    info!("Spider started. Press Ctrl+C to stop.");
+    // Create and spawn actors
+    match Saver::new(actor_system.clone(), config.clone()) {
+        Ok(saver) => actor_system.run(saver, 100).await,
+        Err(e) => error!("Failed to create Saver: {}", e),
+    }
+    
+    match Crawler::new(actor_system.clone(), config.clone()) {
+        Ok(crawler) => actor_system.run(crawler, 100).await,
+        Err(e) => error!("Failed to create Crawler: {}", e),
+    }
+    
+    match Extractor::new(actor_system.clone(), config.clone()) {
+        Ok(extractor) => actor_system.run(extractor, 100).await,
+        Err(e) => error!("Failed to create Extractor: {}", e),
+    }
+    
+    match Selector::new(actor_system.clone(), config.clone()) {
+        Ok(selector) => actor_system.run(selector, 100).await,
+        Err(e) => error!("Failed to create Selector: {}", e),
+    }
+    
+    match Linker::new(actor_system.clone(), config.clone()) {
+        Ok(linker) => actor_system.run(linker, 100).await,
+        Err(e) => error!("Failed to create Linker: {}", e),
+    }
+    
+    // Send initial seed URLs to Saver to save them, then to Crawler to start crawling
+    actor_system.send("Saver", Message::Links(seed_links.clone())).await?;
+    actor_system.send("Crawler", Message::Links(seed_links)).await?;
+    
+    info!("All actors initialized and running. Press Ctrl+C to stop.");
     
     // Wait for SIGINT (Ctrl+C) or SIGTERM
     tokio::select! {
@@ -145,7 +192,8 @@ async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf) 
         }
     }
     
-    spider_handle.stop().await?;
+    // Stop all actors
+    actor_system.stop().await?;
     
     // Give actors time to shut down cleanly
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;

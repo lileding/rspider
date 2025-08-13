@@ -1,26 +1,28 @@
-use crate::actor::{Actor, ActorHandle, Message};
+use crate::actor::{Actor, ActorSystem, Message};
+use crate::config::Config;
 use crate::error::Result;
 use async_trait::async_trait;
 use reqwest::Client;
 use std::collections::HashMap;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info};
 
 pub struct Crawler {
+    actor_system: Arc<ActorSystem>,
     client: Client,
-    saver: ActorHandle,
 }
 
 impl Crawler {
-    pub fn new(user_agent: String, saver: ActorHandle) -> Result<Self> {
+    pub fn new(actor_system: Arc<ActorSystem>, config: Config) -> Result<Self> {
         let client = Client::builder()
-            .user_agent(&user_agent)
+            .user_agent(&config.user_agent)
             .timeout(std::time::Duration::from_secs(30))
             .build()?;
 
         Ok(Self {
+            actor_system,
             client,
-            saver,
         })
     }
 
@@ -59,8 +61,8 @@ impl Actor for Crawler {
                                     content,
                                     fields: HashMap::new(),
                                 };
-                                if let Err(e) = self.saver.send(Message::Content(page_data)).await {
-                                    error!("Failed to send to saver: {}", e);
+                                if let Err(e) = self.actor_system.send("Saver", Message::Content(page_data)).await {
+                                    error!("Failed to send to Saver: {}", e);
                                 }
                             }
                             Err(e) => {

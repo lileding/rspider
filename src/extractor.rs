@@ -1,10 +1,12 @@
-use crate::actor::{Actor, ActorHandle, Message};
+use crate::actor::{Actor, ActorSystem, Message};
+use crate::config::Config;
 use crate::error::{Error, Result};
 use async_trait::async_trait;
 use regex::Regex;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, info, error};
 
@@ -21,16 +23,19 @@ pub struct ExtractorPattern {
 }
 
 pub struct Extractor {
+    actor_system: Arc<ActorSystem>,
+    config: Config,
     patterns: Vec<ExtractorPattern>,
-    saver: ActorHandle,
 }
 
 impl Extractor {
-    pub fn new(patterns: Vec<ExtractorPattern>, saver: ActorHandle) -> Self {
-        Self { 
+    pub fn new(actor_system: Arc<ActorSystem>, config: Config) -> Result<Self> {
+        let patterns = config.to_extractor_patterns()?;
+        Ok(Self { 
+            actor_system,
+            config,
             patterns,
-            saver,
-        }
+        })
     }
 
     async fn extract_page(&self, page_data: &crate::pagedb::PageData) -> Result<()> {
@@ -56,8 +61,8 @@ impl Extractor {
             fields: merged_fields,
         };
         
-        if let Err(e) = self.saver.send(Message::Content(updated_page_data)).await {
-            error!("Failed to send extracted data to saver: {}", e);
+        if let Err(e) = self.actor_system.send("Saver", Message::Content(updated_page_data)).await {
+            error!("Failed to send extracted data to Saver: {}", e);
         }
         
         Ok(())

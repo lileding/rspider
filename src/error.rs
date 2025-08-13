@@ -6,6 +6,7 @@ pub enum Error {
     Database(String),
     Parse(String),
     Config(String),
+    Channel(String),
     Io(std::io::Error),
     Url(url::ParseError),
     Reqwest(reqwest::Error),
@@ -21,6 +22,7 @@ impl fmt::Display for Error {
             Error::Database(e) => write!(f, "Database error: {}", e),
             Error::Parse(e) => write!(f, "Parse error: {}", e),
             Error::Config(e) => write!(f, "Config error: {}", e),
+            Error::Channel(e) => write!(f, "Channel error: {}", e),
             Error::Io(e) => write!(f, "IO error: {}", e),
             Error::Url(e) => write!(f, "URL error: {}", e),
             Error::Reqwest(e) => write!(f, "Request error: {}", e),
@@ -66,6 +68,12 @@ impl From<serde_json::Error> for Error {
 impl From<toml::de::Error> for Error {
     fn from(err: toml::de::Error) -> Self {
         Error::Toml(err)
+    }
+}
+
+impl<T> From<tokio::sync::mpsc::error::SendError<T>> for Error {
+    fn from(err: tokio::sync::mpsc::error::SendError<T>) -> Self {
+        Error::Channel(format!("Failed to send message: {}", err))
     }
 }
 

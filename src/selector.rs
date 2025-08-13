@@ -1,4 +1,5 @@
-use crate::actor::{Actor, ActorHandle, Message};
+use crate::actor::{Actor, ActorSystem, Message};
+use crate::config::Config;
 use crate::error::Result;
 use crate::pagedb::PageDb;
 use async_trait::async_trait;
@@ -8,29 +9,33 @@ use tokio::time::{interval, Duration};
 use tracing::{debug, error};
 
 pub struct Selector {
+    actor_system: Arc<ActorSystem>,
+    config: Config,
     page_db: Arc<PageDb>,
-    extractor: ActorHandle,
-    page_select_interval: u64,  // How often to select pages (seconds)
 }
 
 impl Selector {
-    pub fn new(page_db: Arc<PageDb>, extractor: ActorHandle, page_select_interval: u64) -> Self {
-        Self {
+    pub fn new(actor_system: Arc<ActorSystem>, config: Config) -> Result<Self> {
+        let page_db = Arc::new(PageDb::new(&config.save_path)?);
+        Ok(Self {
+            actor_system,
+            config,
             page_db,
-            extractor,
-            page_select_interval,
-        }
+        })
     }
 
     async fn select_pages(&self) -> Result<()> {
-        // Only select successful pages (200-399 status codes)
-        let urls = self.page_db.list_successful_urls().await?;
+        // Only select successful pages that need extraction
+        // (last_updated is NULL or <= last_crawled)
+        let urls = self.page_db.list_pages_needing_extraction().await?;
+        
+        debug!("Found {} pages needing extraction", urls.len());
         
         for url in urls {
             if let Some(page_data) = self.page_db.get_page(&url).await? {
                 // Send page data to extractor
-                if let Err(e) = self.extractor.send(Message::Content(page_data)).await {
-                    error!("Failed to send page to extractor: {}", e);
+                if let Err(e) = self.actor_system.send("Extractor", Message::Content(page_data)).await {
+                    error!("Failed to send page to Extractor: {}", e);
                 }
             }
         }
@@ -42,7 +47,7 @@ impl Selector {
 #[async_trait]
 impl Actor for Selector {
     async fn run(&self, mut rx: mpsc::Receiver<Message>) {
-        let mut interval = interval(Duration::from_secs(self.page_select_interval));
+        let mut interval = interval(Duration::from_secs(self.config.page_select_interval));
         
         loop {
             tokio::select! {

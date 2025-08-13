@@ -185,4 +185,22 @@ impl PageDb {
         
         Ok(urls)
     }
+    
+    pub async fn list_pages_needing_extraction(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        // Select successful pages where extraction hasn't been done yet or is outdated
+        // (last_updated is NULL or <= last_crawled means fields haven't been extracted from latest content)
+        let mut stmt = conn.prepare(
+            "SELECT url FROM pages 
+             WHERE http_code >= 200 AND http_code < 400 
+             AND (last_updated IS NULL OR last_updated <= last_crawled)"
+        )?;
+        
+        let urls = stmt.query_map([], |row| {
+            row.get(0)
+        })?
+        .collect::<std::result::Result<Vec<String>, _>>()?;
+        
+        Ok(urls)
+    }
 }

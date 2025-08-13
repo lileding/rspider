@@ -8,6 +8,12 @@ use std::fs;
 pub struct Config {
     pub seed_urls: Vec<String>,
     pub user_agent: String,
+    #[serde(default = "default_save_path")]
+    pub save_path: String,
+    #[serde(default = "default_log_path")]
+    pub log_path: String,
+    #[serde(default = "default_pid_path")]
+    pub pid_path: String,
     #[serde(default = "default_interval")]
     pub link_select_interval: u64,
     #[serde(default = "default_crawl_interval")]
@@ -49,6 +55,18 @@ fn default_crawl_interval() -> u64 {
 
 fn default_batch_size() -> usize {
     50  // Default to 50 links per batch
+}
+
+fn default_save_path() -> String {
+    "var/lib/rspider".to_string()
+}
+
+fn default_log_path() -> String {
+    "var/log/rspider.log".to_string()
+}
+
+fn default_pid_path() -> String {
+    "run/rspider.pid".to_string()
 }
 
 impl Config {

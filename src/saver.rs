@@ -1,4 +1,5 @@
-use crate::actor::{Actor, Message};
+use crate::actor::{Actor, ActorSystem, Message};
+use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::linkdb::LinkDb;
 use crate::pagedb::PageDb;
@@ -57,14 +58,26 @@ impl LinkFilter {
 }
 
 pub struct Saver {
+    actor_system: Arc<ActorSystem>,
+    config: Config,
     link_db: Arc<LinkDb>,
     page_db: Arc<PageDb>,
     link_filter: LinkFilter,
 }
 
 impl Saver {
-    pub fn new(link_db: Arc<LinkDb>, page_db: Arc<PageDb>, link_filter: LinkFilter) -> Self {
-        Self { link_db, page_db, link_filter }
+    pub fn new(actor_system: Arc<ActorSystem>, config: Config) -> Result<Self> {
+        let link_db = Arc::new(LinkDb::new(&config.save_path)?);
+        let page_db = Arc::new(PageDb::new(&config.save_path)?);
+        let link_filter = LinkFilter::new(config.link.allow.clone(), config.link.deny.clone())?;
+        
+        Ok(Self { 
+            actor_system, 
+            config,
+            link_db, 
+            page_db, 
+            link_filter 
+        })
     }
 
     async fn handle_links(&self, links: Vec<crate::actor::Link>) -> Result<()> {

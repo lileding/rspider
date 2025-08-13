@@ -42,8 +42,4 @@ echo ""
 # Pass all script arguments to the binary, with dev defaults
 cargo run -- \
     --root "${DEV_ROOT}" \
-    --config "etc/rspider.toml" \
-    --log "-" \
-    --pid "run/rspider.pid" \
-    --save "var/lib/rspider" \
     "$@"
