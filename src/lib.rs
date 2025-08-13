@@ -4,7 +4,10 @@ pub mod crawler;
 pub mod error;
 pub mod extractor;
 pub mod linker;
+pub mod linkdb;
+pub mod pagedb;
 pub mod saver;
+pub mod selector;
 pub mod spider;
 
 pub use actor::{Actor, ActorHandle, ActorSystem, Message};

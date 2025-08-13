@@ -24,11 +24,18 @@ impl Crawler {
         })
     }
 
-    async fn crawl(&self, url: String) -> Result<String> {
+    async fn crawl(&self, url: String) -> Result<Option<String>> {
         info!("Crawling: {}", url);
         let response = self.client.get(&url).send().await?;
+        
+        // Check if response is an error status code
+        if !response.status().is_success() {
+            info!("Skipping dead link {}: HTTP {}", url, response.status());
+            return Ok(None);
+        }
+        
         let content = response.text().await?;
-        Ok(content)
+        Ok(Some(content))
     }
 }
 
@@ -41,14 +48,17 @@ impl Actor for Crawler {
                     debug!("Crawler received stop signal");
                     break;
                 }
-                Some(Message::Links(urls)) => {
-                    for url in urls {
-                        debug!("Crawling URL: {}", url);
-                        match self.crawl(url.clone()).await {
-                            Ok(content) => {
+                Some(Message::Links(links)) => {
+                    for link in links {
+                        debug!("Crawling URL: {}", link.url);
+                        match self.crawl(link.url.clone()).await {
+                            Ok(Some(content)) => {
+                                let now = chrono::Utc::now().timestamp();
                                 // Send content with empty fields - Saver will extract links
                                 let msg = Message::Content {
-                                    url,
+                                    url: link.url.clone(),
+                                    last_crawled: now,
+                                    last_updated: Some(now),  // New content
                                     content,
                                     fields: HashMap::new(),
                                 };
@@ -56,8 +66,11 @@ impl Actor for Crawler {
                                     error!("Failed to send to saver: {}", e);
                                 }
                             }
+                            Ok(None) => {
+                                // Dead link, already logged in crawl method
+                            }
                             Err(e) => {
-                                error!("Failed to crawl {}: {}", url, e);
+                                error!("Failed to crawl {}: {}", link.url, e);
                             }
                         }
                     }

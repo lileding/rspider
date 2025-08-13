@@ -9,7 +9,8 @@ pub enum Error {
     Io(std::io::Error),
     Url(url::ParseError),
     Reqwest(reqwest::Error),
-    Sled(sled::Error),
+    Sqlite(rusqlite::Error),
+    Json(serde_json::Error),
     Toml(toml::de::Error),
 }
 
@@ -23,7 +24,8 @@ impl fmt::Display for Error {
             Error::Io(e) => write!(f, "IO error: {}", e),
             Error::Url(e) => write!(f, "URL error: {}", e),
             Error::Reqwest(e) => write!(f, "Request error: {}", e),
-            Error::Sled(e) => write!(f, "Sled error: {}", e),
+            Error::Sqlite(e) => write!(f, "SQLite error: {}", e),
+            Error::Json(e) => write!(f, "JSON error: {}", e),
             Error::Toml(e) => write!(f, "TOML error: {}", e),
         }
     }
@@ -49,9 +51,15 @@ impl From<reqwest::Error> for Error {
     }
 }
 
-impl From<sled::Error> for Error {
-    fn from(err: sled::Error) -> Self {
-        Error::Sled(err)
+impl From<rusqlite::Error> for Error {
+    fn from(err: rusqlite::Error) -> Self {
+        Error::Sqlite(err)
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(err: serde_json::Error) -> Self {
+        Error::Json(err)
     }
 }
 

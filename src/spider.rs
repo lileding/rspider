@@ -3,8 +3,11 @@ use crate::config::Config;
 use crate::crawler::Crawler;
 use crate::error::Result;
 use crate::extractor::Extractor;
-use crate::linker::{LinkFilter, Linker};
-use crate::saver::{LinkDb, PageDb, Saver};
+use crate::linker::Linker;
+use crate::linkdb::LinkDb;
+use crate::pagedb::PageDb;
+use crate::saver::{LinkFilter, Saver};
+use crate::selector::Selector;
 use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -34,13 +37,27 @@ impl Spider {
         
         // Save seed URLs
         info!("Saving {} seed URLs", self.config.seed_urls.len());
-        link_db.save_links(self.config.seed_urls.clone()).await?;
+        let now = chrono::Utc::now().timestamp();
+        let seed_links: Vec<crate::actor::Link> = self.config.seed_urls.iter().map(|url| {
+            crate::actor::Link {
+                url: url.clone(),
+                discovered_at: now,
+                last_crawled: None,
+            }
+        }).collect();
+        link_db.save_links(seed_links.clone()).await?;
         
         // Create actor system
         let mut actor_system = ActorSystem::new();
         
+        // Create link filter
+        let link_filter = LinkFilter::new(
+            self.config.link.allow.clone(),
+            self.config.link.deny.clone(),
+        )?;
+        
         // Create and spawn actors with dependencies
-        let saver = Saver::new(link_db.clone(), page_db.clone());
+        let saver = Saver::new(link_db.clone(), page_db.clone(), link_filter);
         let saver_handle = actor_system.spawn(Arc::new(saver), 100);
         
         let crawler = Crawler::new(self.config.user_agent.clone(), saver_handle.clone())?;
@@ -48,21 +65,27 @@ impl Spider {
         
         let extractor = Extractor::new(
             self.config.to_extractor_patterns()?, 
-            saver_handle,
-            page_db.clone(),
-            5  // Check for unextracted pages every 5 seconds
+            saver_handle.clone(),
         );
-        let _extractor_handle = actor_system.spawn(Arc::new(extractor), 100);
+        let extractor_handle = actor_system.spawn(Arc::new(extractor), 100);
         
-        let filter = LinkFilter::new(
-            self.config.link.allow.clone(),
-            self.config.link.deny.clone(),
-        )?;
-        let linker = Linker::new(link_db.clone(), filter, crawler_handle.clone(), self.config.link_select_interval);
+        let selector = Selector::new(
+            page_db.clone(),
+            extractor_handle,
+            self.config.page_select_interval,
+        );
+        let _selector_handle = actor_system.spawn(Arc::new(selector), 100);
+        
+        let linker = Linker::new(
+            link_db.clone(), 
+            crawler_handle.clone(), 
+            self.config.link_select_interval,
+            self.config.link_crawl_interval
+        );
         let _linker_handle = actor_system.spawn(Arc::new(linker), 100);
         
         // Send initial seed URLs to crawler
-        crawler_handle.send(Message::Links(self.config.seed_urls.clone())).await?;
+        crawler_handle.send(Message::Links(seed_links)).await?;
         
         self.actor_system = Some(actor_system);
         

@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use rspider::{ActorSystem, Config, Result, Spider};
-use rspider::saver::{LinkDb, PageDb};
+use rspider::linkdb::LinkDb;
+use rspider::pagedb::PageDb;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -51,7 +52,8 @@ struct Cli {
 enum Commands {
     Run,
     Stop,
-    List,
+    Links,
+    Pages,
     View { url: String },
 }
 
@@ -107,7 +109,8 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Run => run_spider(config_path, pid_path, save_path).await,
         Commands::Stop => stop_spider(pid_path).await,
-        Commands::List => list_links(config_path, save_path).await,
+        Commands::Links => list_links(config_path, save_path).await,
+        Commands::Pages => list_pages(config_path, save_path).await,
         Commands::View { url } => view_page(config_path, save_path, url).await,
     }
 }
@@ -204,10 +207,52 @@ async fn stop_spider(pidfile: PathBuf) -> Result<()> {
 async fn list_links(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
     let link_db = LinkDb::new(save_path.to_str().unwrap())?;
     
-    let links = link_db.get_all_links().await?;
+    let links = link_db.get_all_links_with_info().await?;
     println!("Found {} links in database", links.len());
+    println!();
+    
     for link in links {
-        println!("{}", link);
+        let discovered = chrono::DateTime::from_timestamp(link.discovered_at, 0)
+            .unwrap()
+            .format("%Y-%m-%d %H:%M:%S");
+        
+        let last_crawled = match link.last_crawled {
+            Some(ts) => chrono::DateTime::from_timestamp(ts, 0)
+                .unwrap()
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string(),
+            None => "Never".to_string(),
+        };
+        
+        println!("{} | Discovered: {} | Last Crawled: {}", 
+            link.url, discovered, last_crawled);
+    }
+    
+    Ok(())
+}
+
+async fn list_pages(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
+    let page_db = PageDb::new(save_path.to_str().unwrap())?;
+    
+    let pages = page_db.list_all_pages_with_info().await?;
+    println!("Found {} pages in database", pages.len());
+    println!();
+    
+    for (url, last_crawled, last_updated) in pages {
+        let crawled = chrono::DateTime::from_timestamp(last_crawled, 0)
+            .unwrap()
+            .format("%Y-%m-%d %H:%M:%S");
+        
+        let updated = match last_updated {
+            Some(ts) => chrono::DateTime::from_timestamp(ts, 0)
+                .unwrap()
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string(),
+            None => "Never".to_string(),
+        };
+        
+        println!("{} | Last Crawled: {} | Last Updated: {}", 
+            url, crawled, updated);
     }
     
     Ok(())
@@ -219,7 +264,10 @@ async fn view_page(_config_path: PathBuf, save_path: PathBuf, url: String) -> Re
     match page_db.get_page(&url).await? {
         Some(page_data) => {
             println!("URL: {}", page_data.url);
-            println!("Timestamp: {}", page_data.timestamp);
+            println!("Last crawled: {}", chrono::DateTime::from_timestamp(page_data.last_crawled, 0).unwrap());
+            if let Some(updated) = page_data.last_updated {
+                println!("Last updated: {}", chrono::DateTime::from_timestamp(updated, 0).unwrap());
+            }
             println!();
             
             // Print fields

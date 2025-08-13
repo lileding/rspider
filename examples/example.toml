@@ -3,7 +3,7 @@
 
 # Global settings
 seed_urls = [
-    "https://fatduck.org/smth/",
+    "https://m.newsmth.net/section"
 ]
 
 # iOS Safari User Agent (iPhone 15 Pro, iOS 17)
@@ -12,12 +12,17 @@ user_agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit
 # Check for new URLs every 15 seconds
 link_select_interval = 15
 
+# Re-crawl URLs after 3600 seconds (1 hour) cooldown period
+link_crawl_interval = 3600
+
 # Link filtering rules
 [link]
 # Only crawl URLs from these domains
 allow = [
-    "^https://fatduck.org/smth/",
-    "http://([a-zA-Z0-9-]+).board.newsmth.net/",
+    "^https://m.newsmth.net/section$",
+    "^https://m.newsmth.net/section/([a-zA-Z0-9-]+)",
+    "^https://m.newsmth.net/board/([a-zA-Z0-9-]+)",
+    "^https://m.newsmth.net/article/([a-zA-Z0-9-]+)/([0-9]+)"
 ]
 
 # Skip these types of files and URLs
@@ -37,74 +42,13 @@ deny = [
 # Extractor configuration for structured data extraction
 [extractor]
 
-# Pattern 1: Hacker News story pages
 [[extractor.patterns]]
-url_pattern = "^https://news\\.ycombinator\\.com/item\\?id=.*"
+url_pattern = "^https://m.newsmth.net/article/([a-zA-Z0-9-]+)/([0-9]+)"
 
 [[extractor.patterns.rules]]
 name = "title"
-xpath = ".storylink, .titleline > a"
+xpath = "//*[@id=\"m_main\"]/ul/li[1]"
 
 [[extractor.patterns.rules]]
-name = "points"
-xpath = ".score"
-
-[[extractor.patterns.rules]]
-name = "author"
-xpath = ".hnuser"
-
-[[extractor.patterns.rules]]
-name = "comments"
-xpath = ".comment-tree .comment"
-
-# Pattern 2: The Verge articles
-[[extractor.patterns]]
-url_pattern = "^https://www\\.theverge\\.com/\\d{4}/.*"
-
-[[extractor.patterns.rules]]
-name = "title"
-xpath = "h1"
-
-[[extractor.patterns.rules]]
-name = "author"
-xpath = ".c-byline__author-name"
-
-[[extractor.patterns.rules]]
-name = "published_date"
-xpath = "time"
-
-[[extractor.patterns.rules]]
-name = "article_content"
-xpath = ".c-entry-content p"
-
-[[extractor.patterns.rules]]
-name = "tags"
-xpath = ".c-entry-group-labels__item"
-
-# Pattern 3: TechCrunch articles
-[[extractor.patterns]]
-url_pattern = "^https://techcrunch\\.com/\\d{4}/.*"
-
-[[extractor.patterns.rules]]
-name = "title"
-xpath = "h1.article__title"
-
-[[extractor.patterns.rules]]
-name = "author"
-xpath = ".article__byline a"
-
-[[extractor.patterns.rules]]
-name = "published_date"
-xpath = "time.article__published-date"
-
-[[extractor.patterns.rules]]
-name = "article_content"
-xpath = ".article-content p"
-
-[[extractor.patterns.rules]]
-name = "category"
-xpath = ".article__primary-category"
-
-[[extractor.patterns.rules]]
-name = "tags"
-xpath = ".article__tags a"
+name = "board"
+xpath = "//*[@id=\"wraper\"]/div[2]/text()"

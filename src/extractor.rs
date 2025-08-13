@@ -1,14 +1,11 @@
 use crate::actor::{Actor, ActorHandle, Message};
 use crate::error::{Error, Result};
-use crate::saver::PageDb;
 use async_trait::async_trait;
 use regex::Regex;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use tokio::sync::{mpsc, RwLock};
-use tokio::time::{interval, Duration};
+use std::collections::HashMap;
+use tokio::sync::mpsc;
 use tracing::{debug, info, error};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,60 +23,40 @@ pub struct ExtractorPattern {
 pub struct Extractor {
     patterns: Vec<ExtractorPattern>,
     saver: ActorHandle,
-    page_db: Arc<PageDb>,
-    processed: Arc<RwLock<HashSet<String>>>,
-    interval_secs: u64,
 }
 
 impl Extractor {
-    pub fn new(patterns: Vec<ExtractorPattern>, saver: ActorHandle, page_db: Arc<PageDb>, interval_secs: u64) -> Self {
+    pub fn new(patterns: Vec<ExtractorPattern>, saver: ActorHandle) -> Self {
         Self { 
             patterns,
             saver,
-            page_db,
-            processed: Arc::new(RwLock::new(HashSet::new())),
-            interval_secs,
         }
     }
 
-    async fn process_unextracted_pages(&self) -> Result<()> {
-        // Get all pages from database
-        let all_urls = self.page_db.list_all_urls().await?;
-        let processed = self.processed.read().await;
+    async fn extract_page(&self, url: &str, last_crawled: i64, last_updated: Option<i64>, content: &str, existing_fields: HashMap<String, Vec<String>>) -> Result<()> {
+        info!("Extracting data from {}", url);
         
-        for url in all_urls {
-            if processed.contains(&url) {
-                continue;
-            }
-            
-            // Get page content
-            if let Some(page_data) = self.page_db.get_page(&url).await? {
-                // Check if already has extracted data (beyond just PAGE)
-                let needs_extraction = page_data.fields.len() <= 1 && page_data.fields.contains_key("PAGE");
-                
-                if needs_extraction {
-                    info!("Extracting data from {}", url);
-                    
-                    // Extract structured data based on patterns
-                    let fields = self.extract_structured_data(&page_data.content, &url)?;
-                    
-                    // Send extracted data to saver
-                    let msg = Message::Content {
-                        url: url.clone(),
-                        content: page_data.content,
-                        fields,
-                    };
-                    
-                    if let Err(e) = self.saver.send(msg).await {
-                        error!("Failed to send extracted data to saver: {}", e);
-                    }
-                    
-                    // Mark as processed
-                    drop(processed);
-                    self.processed.write().await.insert(url);
-                    return Ok(());  // Process one at a time
-                }
-            }
+        // Extract structured data based on patterns
+        let fields = self.extract_structured_data(content, url)?;
+        
+        // Merge with existing fields
+        let mut merged_fields = existing_fields;
+        for (k, v) in fields {
+            merged_fields.insert(k, v);
+        }
+        
+        // Send extracted data to saver
+        let now = chrono::Utc::now().timestamp();
+        let msg = Message::Content {
+            url: url.to_string(),
+            last_crawled,
+            last_updated: Some(now),  // Fields updated
+            content: content.to_string(),
+            fields: merged_fields,
+        };
+        
+        if let Err(e) = self.saver.send(msg).await {
+            error!("Failed to send extracted data to saver: {}", e);
         }
         
         Ok(())
@@ -124,24 +101,20 @@ impl Extractor {
 #[async_trait]
 impl Actor for Extractor {
     async fn run(&self, mut rx: mpsc::Receiver<Message>) {
-        let mut extraction_interval = interval(Duration::from_secs(self.interval_secs));
-        
         loop {
-            tokio::select! {
-                Some(msg) = rx.recv() => {
-                    match msg {
-                        Message::Stop => {
-                            debug!("Extractor received stop signal");
-                            break;
-                        }
-                        _ => {}
+            match rx.recv().await {
+                Some(Message::Stop) => {
+                    debug!("Extractor received stop signal");
+                    break;
+                }
+                Some(Message::Content { url, last_crawled, last_updated, content, fields }) => {
+                    debug!("Extracting content for {}", url);
+                    if let Err(e) = self.extract_page(&url, last_crawled, last_updated, &content, fields).await {
+                        error!("Failed to extract page {}: {}", url, e);
                     }
                 }
-                _ = extraction_interval.tick() => {
-                    if let Err(e) = self.process_unextracted_pages().await {
-                        error!("Error processing pages for extraction: {}", e);
-                    }
-                }
+                Some(_) => {}
+                None => break,
             }
         }
     }

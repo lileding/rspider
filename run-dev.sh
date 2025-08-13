@@ -29,7 +29,7 @@ echo -e "${GREEN}Building rspider...${NC}"
 cargo build
 
 # Set default log level if not provided
-: ${RUST_LOG:=DEBUG}
+: ${RUST_LOG:=INFO}
 export RUST_LOG
 
 # Run with development settings

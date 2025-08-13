@@ -1,105 +1,56 @@
-use crate::actor::{Actor, ActorHandle, Message};
-use crate::error::{Error, Result};
-use crate::saver::LinkDb;
+use crate::actor::{Actor, ActorHandle, Link, Message};
+use crate::error::Result;
+use crate::linkdb::LinkDb;
 use async_trait::async_trait;
-use regex::Regex;
-use std::collections::HashSet;
 use std::sync::Arc;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::mpsc;
 use tokio::time::{interval, Duration};
 use tracing::{debug, info};
 use url::Url;
 
-pub struct LinkFilter {
-    allow_patterns: Vec<Regex>,
-    deny_patterns: Vec<Regex>,
-}
-
-impl LinkFilter {
-    pub fn new(allow: Vec<String>, deny: Vec<String>) -> Result<Self> {
-        let allow_patterns = allow
-            .into_iter()
-            .map(|p| Regex::new(&p).map_err(|e| Error::Parse(e.to_string())))
-            .collect::<Result<Vec<_>>>()?;
-
-        let deny_patterns = deny
-            .into_iter()
-            .map(|p| Regex::new(&p).map_err(|e| Error::Parse(e.to_string())))
-            .collect::<Result<Vec<_>>>()?;
-
-        Ok(Self {
-            allow_patterns,
-            deny_patterns,
-        })
-    }
-
-    pub fn should_crawl(&self, url: &str) -> bool {
-        for deny in &self.deny_patterns {
-            if deny.is_match(url) {
-                return false;
-            }
-        }
-
-        if self.allow_patterns.is_empty() {
-            return true;
-        }
-
-        for allow in &self.allow_patterns {
-            if allow.is_match(url) {
-                return true;
-            }
-        }
-
-        false
-    }
-}
-
 pub struct Linker {
     link_db: Arc<LinkDb>,
-    filter: LinkFilter,
-    visited: Arc<RwLock<HashSet<String>>>,
     crawler: ActorHandle,
-    interval_secs: u64,
+    link_select_interval: u64,  // How often to select links (seconds)
+    link_crawl_interval: u64,   // Cooldown period for re-crawling (seconds)
 }
 
 impl Linker {
-    pub fn new(link_db: Arc<LinkDb>, filter: LinkFilter, crawler: ActorHandle, interval_secs: u64) -> Self {
+    pub fn new(link_db: Arc<LinkDb>, crawler: ActorHandle, link_select_interval: u64, link_crawl_interval: u64) -> Self {
         Self {
             link_db,
-            filter,
-            visited: Arc::new(RwLock::new(HashSet::new())),
             crawler,
-            interval_secs,
+            link_select_interval,
+            link_crawl_interval,
         }
     }
 
-    async fn select_urls(&self, limit: usize) -> Result<Vec<String>> {
-        let all_links = self.link_db.get_all_links().await?;
-        let visited = self.visited.read().await;
+    async fn select_links(&self, limit: usize) -> Result<Vec<Link>> {
+        let urls = self.link_db.get_uncrawled_links(self.link_crawl_interval).await?;
         
         let mut selected = Vec::new();
-        for link in all_links {
-            if visited.contains(&link) {
-                continue;
-            }
+        let now = chrono::Utc::now().timestamp();
+        
+        for url in urls.into_iter().take(limit) {
+            // Create Link with updated last_crawled
+            selected.push(Link {
+                url: url.clone(),
+                discovered_at: now,  // Will be ignored by LinkDb if already exists
+                last_crawled: Some(now),
+            });
             
-            if self.filter.should_crawl(&link) {
-                selected.push(link);
-                if selected.len() >= limit {
-                    break;
-                }
+            // Mark as crawled immediately to avoid duplicate selection
+            if let Err(e) = self.link_db.save_link(&Link {
+                url,
+                discovered_at: now,
+                last_crawled: Some(now),
+            }).await {
+                tracing::error!("Failed to mark link as crawled: {}", e);
             }
         }
         
-        debug!("Selected {} URLs for crawling", selected.len());
+        debug!("Selected {} links for crawling", selected.len());
         Ok(selected)
-    }
-
-    async fn mark_visited(&self, urls: &[String]) {
-        let mut visited = self.visited.write().await;
-        for url in urls {
-            visited.insert(url.clone());
-        }
     }
 
 
@@ -118,7 +69,7 @@ impl Linker {
 #[async_trait]
 impl Actor for Linker {
     async fn run(&self, mut rx: mpsc::Receiver<Message>) {
-        let mut interval = interval(Duration::from_secs(self.interval_secs));
+        let mut interval = interval(Duration::from_secs(self.link_select_interval));
         
         loop {
             tokio::select! {
@@ -132,19 +83,18 @@ impl Actor for Linker {
                     }
                 }
                 _ = interval.tick() => {
-                    match self.select_urls(10).await {
-                        Ok(urls) if !urls.is_empty() => {
-                            info!("Linker selected {} URLs", urls.len());
-                            self.mark_visited(&urls).await;
-                            if let Err(e) = self.crawler.send(Message::Links(urls)).await {
+                    match self.select_links(10).await {
+                        Ok(links) if !links.is_empty() => {
+                            info!("Linker selected {} links", links.len());
+                            if let Err(e) = self.crawler.send(Message::Links(links)).await {
                                 tracing::error!("Failed to send links to crawler: {}", e);
                             }
                         }
                         Ok(_) => {
-                            debug!("No new URLs to crawl");
+                            debug!("No links ready for crawling");
                         }
                         Err(e) => {
-                            tracing::error!("Error selecting URLs: {}", e);
+                            tracing::error!("Error selecting links: {}", e);
                         }
                     }
                 }

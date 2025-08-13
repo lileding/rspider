@@ -10,6 +10,10 @@ pub struct Config {
     pub user_agent: String,
     #[serde(default = "default_interval")]
     pub link_select_interval: u64,
+    #[serde(default = "default_crawl_interval")]
+    pub link_crawl_interval: u64,  // Seconds before re-crawling a URL
+    #[serde(default = "default_interval")]
+    pub page_select_interval: u64,  // How often to select pages for extraction (seconds)
     pub link: LinkConfig,
     pub extractor: ExtractorConfig,
 }
@@ -35,6 +39,10 @@ pub struct PatternConfig {
 
 fn default_interval() -> u64 {
     60
+}
+
+fn default_crawl_interval() -> u64 {
+    3600  // Default to 1 hour (3600 seconds) cooldown
 }
 
 impl Config {
