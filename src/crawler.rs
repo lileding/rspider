@@ -24,18 +24,14 @@ impl Crawler {
         })
     }
 
-    async fn crawl(&self, url: String) -> Result<Option<String>> {
+    async fn crawl(&self, url: String) -> Result<(u16, String)> {
         info!("Crawling: {}", url);
         let response = self.client.get(&url).send().await?;
         
-        // Check if response is an error status code
-        if !response.status().is_success() {
-            info!("Skipping dead link {}: HTTP {}", url, response.status());
-            return Ok(None);
-        }
-        
+        let status_code = response.status().as_u16();
         let content = response.text().await?;
-        Ok(Some(content))
+        
+        Ok((status_code, content))
     }
 }
 
@@ -52,22 +48,20 @@ impl Actor for Crawler {
                     for link in links {
                         debug!("Crawling URL: {}", link.url);
                         match self.crawl(link.url.clone()).await {
-                            Ok(Some(content)) => {
+                            Ok((http_code, content)) => {
                                 let now = chrono::Utc::now().timestamp();
-                                // Send content with empty fields - Saver will extract links
-                                let msg = Message::Content {
+                                // Always send to saver, regardless of HTTP status
+                                let page_data = crate::pagedb::PageData {
                                     url: link.url.clone(),
+                                    http_code,
                                     last_crawled: now,
                                     last_updated: Some(now),  // New content
                                     content,
                                     fields: HashMap::new(),
                                 };
-                                if let Err(e) = self.saver.send(msg).await {
+                                if let Err(e) = self.saver.send(Message::Content(page_data)).await {
                                     error!("Failed to send to saver: {}", e);
                                 }
-                            }
-                            Ok(None) => {
-                                // Dead link, already logged in crawl method
                             }
                             Err(e) => {
                                 error!("Failed to crawl {}: {}", link.url, e);

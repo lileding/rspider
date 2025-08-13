@@ -15,13 +15,7 @@ pub struct Link {
 pub enum Message {
     Stop,
     Links(Vec<Link>),
-    Content {
-        url: String,
-        last_crawled: i64,  // Unix timestamp
-        last_updated: Option<i64>,  // Unix timestamp when content was last updated
-        content: String,
-        fields: std::collections::HashMap<String, Vec<String>>,
-    },
+    Content(crate::pagedb::PageData),
 }
 
 #[async_trait]

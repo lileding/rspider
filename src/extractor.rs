@@ -33,29 +33,30 @@ impl Extractor {
         }
     }
 
-    async fn extract_page(&self, url: &str, last_crawled: i64, last_updated: Option<i64>, content: &str, existing_fields: HashMap<String, Vec<String>>) -> Result<()> {
-        info!("Extracting data from {}", url);
+    async fn extract_page(&self, page_data: &crate::pagedb::PageData) -> Result<()> {
+        info!("Extracting data from {}", page_data.url);
         
         // Extract structured data based on patterns
-        let fields = self.extract_structured_data(content, url)?;
+        let fields = self.extract_structured_data(&page_data.content, &page_data.url)?;
         
         // Merge with existing fields
-        let mut merged_fields = existing_fields;
+        let mut merged_fields = page_data.fields.clone();
         for (k, v) in fields {
             merged_fields.insert(k, v);
         }
         
         // Send extracted data to saver
         let now = chrono::Utc::now().timestamp();
-        let msg = Message::Content {
-            url: url.to_string(),
-            last_crawled,
+        let updated_page_data = crate::pagedb::PageData {
+            url: page_data.url.clone(),
+            http_code: page_data.http_code,
+            last_crawled: page_data.last_crawled,
             last_updated: Some(now),  // Fields updated
-            content: content.to_string(),
+            content: page_data.content.clone(),
             fields: merged_fields,
         };
         
-        if let Err(e) = self.saver.send(msg).await {
+        if let Err(e) = self.saver.send(Message::Content(updated_page_data)).await {
             error!("Failed to send extracted data to saver: {}", e);
         }
         
@@ -107,10 +108,10 @@ impl Actor for Extractor {
                     debug!("Extractor received stop signal");
                     break;
                 }
-                Some(Message::Content { url, last_crawled, last_updated, content, fields }) => {
-                    debug!("Extracting content for {}", url);
-                    if let Err(e) = self.extract_page(&url, last_crawled, last_updated, &content, fields).await {
-                        error!("Failed to extract page {}: {}", url, e);
+                Some(Message::Content(page_data)) => {
+                    debug!("Extracting content for {}", page_data.url);
+                    if let Err(e) = self.extract_page(&page_data).await {
+                        error!("Failed to extract page {}: {}", page_data.url, e);
                     }
                 }
                 Some(_) => {}

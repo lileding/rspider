@@ -12,6 +12,8 @@ pub struct Config {
     pub link_select_interval: u64,
     #[serde(default = "default_crawl_interval")]
     pub link_crawl_interval: u64,  // Seconds before re-crawling a URL
+    #[serde(default = "default_batch_size")]
+    pub link_batch_size: usize,  // Number of links to send to crawler at once
     #[serde(default = "default_interval")]
     pub page_select_interval: u64,  // How often to select pages for extraction (seconds)
     pub link: LinkConfig,
@@ -43,6 +45,10 @@ fn default_interval() -> u64 {
 
 fn default_crawl_interval() -> u64 {
     3600  // Default to 1 hour (3600 seconds) cooldown
+}
+
+fn default_batch_size() -> usize {
+    50  // Default to 50 links per batch
 }
 
 impl Config {

@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tracing::info;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageData {
     pub url: String,
+    pub http_code: u16,  // HTTP status code
     pub content: String,
     pub last_crawled: i64,  // Unix timestamp
     pub last_updated: Option<i64>,  // Unix timestamp when content was updated
@@ -32,6 +33,7 @@ impl PageDb {
             "CREATE TABLE IF NOT EXISTS pages (
                 url_hash TEXT PRIMARY KEY,
                 url TEXT NOT NULL UNIQUE,
+                http_code INTEGER NOT NULL,
                 content TEXT NOT NULL,
                 last_crawled INTEGER NOT NULL,
                 last_updated INTEGER,
@@ -57,10 +59,10 @@ impl PageDb {
         hex::encode(hasher.finalize())
     }
 
-    pub async fn save_or_update_page(&self, url: &str, last_crawled: i64, last_updated: Option<i64>, content: &str, fields: HashMap<String, Vec<String>>) -> Result<()> {
+    pub async fn save_or_update_page(&self, page_data: &PageData) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        let key = Self::url_to_key(url);
-        let fields_json = serde_json::to_string(&fields)?;
+        let key = Self::url_to_key(&page_data.url);
+        let fields_json = serde_json::to_string(&page_data.fields)?;
         
         // Check if page exists
         let exists: bool = conn.query_row(
@@ -81,8 +83,8 @@ impl PageDb {
                 serde_json::from_str(&existing_fields_json)?;
             
             // Merge fields
-            for (k, v) in fields {
-                existing_fields.insert(k, v);
+            for (k, v) in &page_data.fields {
+                existing_fields.insert(k.clone(), v.clone());
             }
             
             let merged_fields_json = serde_json::to_string(&existing_fields)?;
@@ -90,23 +92,24 @@ impl PageDb {
             // Update existing page
             conn.execute(
                 "UPDATE pages SET 
-                    content = ?1, 
-                    last_crawled = ?2, 
-                    last_updated = ?3,
-                    fields = ?4
-                 WHERE url_hash = ?5",
-                params![content, last_crawled, last_updated, merged_fields_json, key],
+                    http_code = ?1,
+                    content = ?2, 
+                    last_crawled = ?3, 
+                    last_updated = ?4,
+                    fields = ?5
+                 WHERE url_hash = ?6",
+                params![page_data.http_code, page_data.content, page_data.last_crawled, page_data.last_updated, merged_fields_json, key],
             )?;
         } else {
             // Insert new page
             conn.execute(
-                "INSERT INTO pages (url_hash, url, content, last_crawled, last_updated, fields)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![key, url, content, last_crawled, last_updated, fields_json],
+                "INSERT INTO pages (url_hash, url, http_code, content, last_crawled, last_updated, fields)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![key, page_data.url, page_data.http_code, page_data.content, page_data.last_crawled, page_data.last_updated, fields_json],
             )?;
         }
         
-        info!("Saved/updated page: {}", url);
+        info!("Saved/updated page: {}", page_data.url);
         Ok(())
     }
     
@@ -116,19 +119,20 @@ impl PageDb {
         let key = Self::url_to_key(url);
         
         let result = conn.query_row(
-            "SELECT url, content, last_crawled, last_updated, fields 
+            "SELECT url, http_code, content, last_crawled, last_updated, fields 
              FROM pages WHERE url_hash = ?1",
             params![key],
             |row| {
-                let fields_json: String = row.get(4)?;
+                let fields_json: String = row.get(5)?;
                 let fields: HashMap<String, Vec<String>> = 
                     serde_json::from_str(&fields_json).unwrap_or_default();
                 
                 Ok(PageData {
                     url: row.get(0)?,
-                    content: row.get(1)?,
-                    last_crawled: row.get(2)?,
-                    last_updated: row.get(3)?,
+                    http_code: row.get(1)?,
+                    content: row.get(2)?,
+                    last_crawled: row.get(3)?,
+                    last_updated: row.get(4)?,
                     fields,
                 })
             },
@@ -153,19 +157,32 @@ impl PageDb {
         Ok(urls)
     }
     
-    pub async fn list_all_pages_with_info(&self) -> Result<Vec<(String, i64, Option<i64>)>> {
+    pub async fn list_all_pages_with_info(&self) -> Result<Vec<(String, u16, i64, Option<i64>)>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT url, last_crawled, last_updated FROM pages ORDER BY last_crawled DESC")?;
+        let mut stmt = conn.prepare("SELECT url, http_code, last_crawled, last_updated FROM pages WHERE http_code >= 200 AND http_code < 400 ORDER BY last_crawled DESC")?;
         
         let pages = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, u16>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<i64>>(3)?,
             ))
         })?
         .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()?;
         
         Ok(pages)
+    }
+    
+    pub async fn list_successful_urls(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT url FROM pages WHERE http_code >= 200 AND http_code < 400")?;
+        
+        let urls = stmt.query_map([], |row| {
+            row.get(0)
+        })?
+        .collect::<std::result::Result<Vec<String>, _>>()?;
+        
+        Ok(urls)
     }
 }

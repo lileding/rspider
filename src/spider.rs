@@ -79,8 +79,7 @@ impl Spider {
         let linker = Linker::new(
             link_db.clone(), 
             crawler_handle.clone(), 
-            self.config.link_select_interval,
-            self.config.link_crawl_interval
+            self.config.clone()
         );
         let _linker_handle = actor_system.spawn(Arc::new(linker), 100);
         

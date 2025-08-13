@@ -135,10 +135,16 @@ async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf) 
     
     info!("Spider started. Press Ctrl+C to stop.");
     
-    // Wait for Ctrl+C
-    signal::ctrl_c().await.map_err(|e| rspider::Error::Io(e))?;
+    // Wait for SIGINT (Ctrl+C) or SIGTERM
+    tokio::select! {
+        _ = signal::ctrl_c() => {
+            info!("Received SIGINT (Ctrl+C), stopping Spider");
+        }
+        _ = wait_for_sigterm() => {
+            info!("Received SIGTERM, stopping Spider");
+        }
+    }
     
-    info!("Received interrupt signal, stopping Spider");
     spider_handle.stop().await?;
     
     // Give actors time to shut down cleanly
@@ -146,6 +152,19 @@ async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf) 
     
     remove_pidfile(&pidfile)?;
     Ok(())
+}
+
+#[cfg(unix)]
+async fn wait_for_sigterm() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut sigterm = signal(SignalKind::terminate()).expect("Failed to register SIGTERM handler");
+    sigterm.recv().await;
+}
+
+#[cfg(not(unix))]
+async fn wait_for_sigterm() {
+    // On Windows, we just wait forever since SIGTERM doesn't exist
+    std::future::pending::<()>().await;
 }
 
 async fn stop_spider(pidfile: PathBuf) -> Result<()> {
@@ -238,7 +257,7 @@ async fn list_pages(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
     println!("Found {} pages in database", pages.len());
     println!();
     
-    for (url, last_crawled, last_updated) in pages {
+    for (url, http_code, last_crawled, last_updated) in pages {
         let crawled = chrono::DateTime::from_timestamp(last_crawled, 0)
             .unwrap()
             .format("%Y-%m-%d %H:%M:%S");
@@ -251,8 +270,8 @@ async fn list_pages(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
             None => "Never".to_string(),
         };
         
-        println!("{} | Last Crawled: {} | Last Updated: {}", 
-            url, crawled, updated);
+        println!("{} | HTTP {} | Last Crawled: {} | Last Updated: {}", 
+            url, http_code, crawled, updated);
     }
     
     Ok(())

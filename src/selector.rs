@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::time::{interval, Duration};
-use tracing::{debug, info, error};
+use tracing::{debug, error};
 
 pub struct Selector {
     page_db: Arc<PageDb>,
@@ -23,20 +23,13 @@ impl Selector {
     }
 
     async fn select_pages(&self) -> Result<()> {
-        let urls = self.page_db.list_all_urls().await?;
+        // Only select successful pages (200-399 status codes)
+        let urls = self.page_db.list_successful_urls().await?;
         
         for url in urls {
             if let Some(page_data) = self.page_db.get_page(&url).await? {
                 // Send page data to extractor
-                let msg = Message::Content {
-                    url: page_data.url,
-                    last_crawled: page_data.last_crawled,
-                    last_updated: page_data.last_updated,
-                    content: page_data.content,
-                    fields: page_data.fields,
-                };
-                
-                if let Err(e) = self.extractor.send(msg).await {
+                if let Err(e) = self.extractor.send(Message::Content(page_data)).await {
                     error!("Failed to send page to extractor: {}", e);
                 }
             }
