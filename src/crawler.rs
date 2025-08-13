@@ -2,16 +2,17 @@ use crate::actor::{Actor, ActorHandle, Message};
 use crate::error::Result;
 use async_trait::async_trait;
 use reqwest::Client;
+use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info};
 
 pub struct Crawler {
     client: Client,
-    extractor: ActorHandle,
+    saver: ActorHandle,
 }
 
 impl Crawler {
-    pub fn new(user_agent: String, extractor: ActorHandle) -> Result<Self> {
+    pub fn new(user_agent: String, saver: ActorHandle) -> Result<Self> {
         let client = Client::builder()
             .user_agent(&user_agent)
             .timeout(std::time::Duration::from_secs(30))
@@ -19,7 +20,7 @@ impl Crawler {
 
         Ok(Self {
             client,
-            extractor,
+            saver,
         })
     }
 
@@ -33,7 +34,7 @@ impl Crawler {
 
 #[async_trait]
 impl Actor for Crawler {
-    async fn run(&self, mut rx: mpsc::Receiver<Message>, _tx: mpsc::Sender<Message>) {
+    async fn run(&self, mut rx: mpsc::Receiver<Message>) {
         loop {
             match rx.recv().await {
                 Some(Message::Stop) => {
@@ -45,8 +46,14 @@ impl Actor for Crawler {
                         debug!("Crawling URL: {}", url);
                         match self.crawl(url.clone()).await {
                             Ok(content) => {
-                                if let Err(e) = self.extractor.send(Message::WebPage { url, content }).await {
-                                    error!("Failed to send to extractor: {}", e);
+                                // Send content with empty fields - Saver will extract links
+                                let msg = Message::Content {
+                                    url,
+                                    content,
+                                    fields: HashMap::new(),
+                                };
+                                if let Err(e) = self.saver.send(msg).await {
+                                    error!("Failed to send to saver: {}", e);
                                 }
                             }
                             Err(e) => {

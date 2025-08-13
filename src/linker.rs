@@ -117,7 +117,7 @@ impl Linker {
 
 #[async_trait]
 impl Actor for Linker {
-    async fn run(&self, mut rx: mpsc::Receiver<Message>, _tx: mpsc::Sender<Message>) {
+    async fn run(&self, mut rx: mpsc::Receiver<Message>) {
         let mut interval = interval(Duration::from_secs(self.interval_secs));
         
         loop {

@@ -20,11 +20,9 @@ mkdir -p "${DEV_ROOT}/run"
 mkdir -p "${DEV_ROOT}/var/lib/rspider"
 
 # Copy example config if it doesn't exist
-if [ ! -f "${DEV_ROOT}/etc/rspider.toml" ]; then
-    echo -e "${GREEN}Copying example config to ${DEV_ROOT}/etc/rspider.toml${NC}"
-    cp examples/example.toml "${DEV_ROOT}/etc/rspider.toml"
-    echo -e "${YELLOW}You can edit the config at: ${DEV_ROOT}/etc/rspider.toml${NC}"
-fi
+echo -e "${GREEN}Copying example config to ${DEV_ROOT}/etc/rspider.toml${NC}"
+cp examples/example.toml "${DEV_ROOT}/etc/rspider.toml"
+echo -e "${YELLOW}You can edit the config at: ${DEV_ROOT}/etc/rspider.toml${NC}"
 
 # Build the project
 echo -e "${GREEN}Building rspider...${NC}"

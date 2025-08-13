@@ -43,11 +43,16 @@ impl Spider {
         let saver = Saver::new(link_db.clone(), page_db.clone());
         let saver_handle = actor_system.spawn(Arc::new(saver), 100);
         
-        let extractor = Extractor::new(self.config.to_extractor_patterns()?, saver_handle);
-        let extractor_handle = actor_system.spawn(Arc::new(extractor), 100);
-        
-        let crawler = Crawler::new(self.config.user_agent.clone(), extractor_handle)?;
+        let crawler = Crawler::new(self.config.user_agent.clone(), saver_handle.clone())?;
         let crawler_handle = actor_system.spawn(Arc::new(crawler), 100);
+        
+        let extractor = Extractor::new(
+            self.config.to_extractor_patterns()?, 
+            saver_handle,
+            page_db.clone(),
+            5  // Check for unextracted pages every 5 seconds
+        );
+        let _extractor_handle = actor_system.spawn(Arc::new(extractor), 100);
         
         let filter = LinkFilter::new(
             self.config.link.allow.clone(),
@@ -77,7 +82,7 @@ impl Spider {
 
 #[async_trait]
 impl Actor for Spider {
-    async fn run(&self, mut rx: mpsc::Receiver<Message>, _tx: mpsc::Sender<Message>) {
+    async fn run(&self, mut rx: mpsc::Receiver<Message>) {
         // We need to use interior mutability here since Actor trait requires &self
         let mut spider = Spider::new(self.config.clone(), self.save_path.clone());
         if let Err(e) = spider.initialize().await {

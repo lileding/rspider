@@ -205,6 +205,7 @@ async fn list_links(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
     let link_db = LinkDb::new(save_path.to_str().unwrap())?;
     
     let links = link_db.get_all_links().await?;
+    println!("Found {} links in database", links.len());
     for link in links {
         println!("{}", link);
     }
@@ -219,21 +220,20 @@ async fn view_page(_config_path: PathBuf, save_path: PathBuf, url: String) -> Re
         Some(page_data) => {
             println!("URL: {}", page_data.url);
             println!("Timestamp: {}", page_data.timestamp);
+            println!();
             
-            if let Some(extracted) = page_data.extracted_data {
-                println!("\nExtracted Data:");
-                for (name, values) in extracted.data {
-                    println!("  {}:", name);
-                    for value in values {
-                        println!("    - {}", value);
-                    }
-                }
-            } else {
-                println!("\nNo structured data extracted");
+            // Print fields
+            for (name, values) in page_data.fields {
+                println!("{}: {:?}", name, values);
             }
+            println!();
+            
+            // Print content
+            println!("Content:");
+            println!("{}", page_data.content);
         }
         None => {
-            println!("Page not found: {}", url);
+            eprintln!("Page not found: {}", url);
         }
     }
     

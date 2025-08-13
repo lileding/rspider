@@ -1,19 +1,20 @@
 use crate::actor::{Actor, Message};
 use crate::error::{Error, Result};
-use crate::extractor::ExtractedData;
+use crate::linker::Linker;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use tracing::{debug, info};
+use tracing::{debug, info, error};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PageData {
     pub url: String,
     pub content: String,
     pub timestamp: chrono::DateTime<chrono::Utc>,
-    pub extracted_data: Option<ExtractedData>,
+    pub fields: HashMap<String, Vec<String>>,
 }
 
 pub struct LinkDb {
@@ -73,18 +74,49 @@ impl PageDb {
         hex::encode(hasher.finalize())
     }
 
-    pub async fn save_page(&self, url: &str, content: &str, extracted_data: Option<ExtractedData>) -> Result<()> {
+    pub async fn save_page(&self, url: &str, content: &str, mut fields: HashMap<String, Vec<String>>) -> Result<()> {
+        // Always include the page content as a field with key "PAGE"
+        fields.insert("PAGE".to_string(), vec![content.to_string()]);
+        
         let page_data = PageData {
             url: url.to_string(),
             content: content.to_string(),
             timestamp: chrono::Utc::now(),
-            extracted_data,
+            fields,
         };
 
         let key = Self::url_to_key(url);
         let value = serde_json::to_vec(&page_data).map_err(|e| Error::Parse(e.to_string()))?;
         self.db.insert(key.as_bytes(), value)?;
         info!("Saved page: {}", url);
+        Ok(())
+    }
+    
+    pub async fn merge_fields(&self, url: &str, new_fields: HashMap<String, Vec<String>>) -> Result<()> {
+        let key = Self::url_to_key(url);
+        
+        match self.db.get(key.as_bytes())? {
+            Some(value) => {
+                let mut page_data: PageData = serde_json::from_slice(&value)
+                    .map_err(|e| Error::Parse(e.to_string()))?;
+                
+                // Merge fields, preserving PAGE content
+                for (key, values) in new_fields {
+                    if key != "PAGE" {  // Don't overwrite PAGE content
+                        page_data.fields.insert(key, values);
+                    }
+                }
+                
+                // Save back
+                let value = serde_json::to_vec(&page_data).map_err(|e| Error::Parse(e.to_string()))?;
+                self.db.insert(key.as_bytes(), value)?;
+                info!("Merged fields for: {}", url);
+            }
+            None => {
+                error!("Cannot merge fields - page not found: {}", url);
+            }
+        }
+        
         Ok(())
     }
 
@@ -122,26 +154,58 @@ impl Saver {
         Self { link_db, page_db }
     }
 
-    pub async fn save(&self, url: &str, content: &str, links: Vec<String>, extracted_data: Option<ExtractedData>) -> Result<()> {
-        self.page_db.save_page(url, content, extracted_data).await?;
-        self.link_db.save_links(links).await?;
+    async fn handle_content(&self, url: &str, content: &str, fields: HashMap<String, Vec<String>>) -> Result<()> {
+        // If fields are empty, this is a new page from crawler
+        if fields.is_empty() {
+            // Extract links from the content
+            let links = self.extract_links(content, url)?;
+            
+            // Save page with just PAGE field
+            self.page_db.save_page(url, content, fields).await?;
+            
+            // Save links to database
+            self.link_db.save_links(links).await?;
+        } else {
+            // This is extracted data from extractor, merge it
+            self.page_db.merge_fields(url, fields).await?;
+        }
+        
         Ok(())
+    }
+    
+    fn extract_links(&self, html: &str, base_url: &str) -> Result<Vec<String>> {
+        use scraper::{Html, Selector};
+        
+        let document = Html::parse_document(html);
+        let selector = Selector::parse("a[href]").map_err(|e| Error::Parse(e.to_string()))?;
+        
+        let mut links = Vec::new();
+        for element in document.select(&selector) {
+            if let Some(href) = element.value().attr("href") {
+                if let Ok(normalized) = Linker::normalize_url(href, Some(base_url)) {
+                    links.push(normalized);
+                }
+            }
+        }
+        
+        debug!("Extracted {} links from {}", links.len(), base_url);
+        Ok(links)
     }
 }
 
 #[async_trait]
 impl Actor for Saver {
-    async fn run(&self, mut rx: mpsc::Receiver<Message>, _tx: mpsc::Sender<Message>) {
+    async fn run(&self, mut rx: mpsc::Receiver<Message>) {
         loop {
             match rx.recv().await {
                 Some(Message::Stop) => {
                     debug!("Saver received stop signal");
                     break;
                 }
-                Some(Message::ExtractedContent { url, content, links, data }) => {
-                    debug!("Saving data for {}", url);
-                    if let Err(e) = self.save(&url, &content, links, data).await {
-                        tracing::error!("Failed to save data for {}: {}", url, e);
+                Some(Message::Content { url, content, fields }) => {
+                    debug!("Handling content for {}", url);
+                    if let Err(e) = self.handle_content(&url, &content, fields).await {
+                        error!("Failed to handle content for {}: {}", url, e);
                     }
                 }
                 Some(_) => {}

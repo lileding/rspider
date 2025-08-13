@@ -3,9 +3,7 @@
 
 # Global settings
 seed_urls = [
-    "https://news.ycombinator.com",
-    "https://www.theverge.com",
-    "https://techcrunch.com"
+    "https://fatduck.org/smth/",
 ]
 
 # iOS Safari User Agent (iPhone 15 Pro, iOS 17)
@@ -18,9 +16,8 @@ link_select_interval = 15
 [link]
 # Only crawl URLs from these domains
 allow = [
-    "^https://news\\.ycombinator\\.com/.*",
-    "^https://www\\.theverge\\.com/.*", 
-    "^https://techcrunch\\.com/.*"
+    "^https://fatduck.org/smth/",
+    "http://([a-zA-Z0-9-]+).board.newsmth.net/",
 ]
 
 # Skip these types of files and URLs

@@ -1,5 +1,4 @@
 use crate::error::Result;
-use crate::extractor::ExtractedData;
 use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -9,18 +8,16 @@ use tracing::{debug, info};
 pub enum Message {
     Stop,
     Links(Vec<String>),
-    WebPage { url: String, content: String },
-    ExtractedContent {
+    Content {
         url: String,
         content: String,
-        links: Vec<String>,
-        data: Option<ExtractedData>,
+        fields: std::collections::HashMap<String, Vec<String>>,
     },
 }
 
 #[async_trait]
 pub trait Actor: Send + Sync {
-    async fn run(&self, rx: mpsc::Receiver<Message>, tx: mpsc::Sender<Message>);
+    async fn run(&self, rx: mpsc::Receiver<Message>);
     fn name(&self) -> &str;
 }
 
@@ -69,10 +66,9 @@ impl ActorSystem {
         let name = actor.name().to_string();
         
         let actor_clone = actor.clone();
-        let tx_clone = tx.clone();
         tokio::spawn(async move {
             info!("Starting actor: {}", actor_clone.name());
-            actor_clone.run(rx, tx_clone).await;
+            actor_clone.run(rx).await;
             info!("Actor {} stopped", actor_clone.name());
         });
 
