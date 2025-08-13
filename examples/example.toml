@@ -1,0 +1,113 @@
+# RSpider Example Configuration
+# This example demonstrates crawling tech news sites with iOS Safari user agent
+
+# Global settings
+seed_urls = [
+    "https://news.ycombinator.com",
+    "https://www.theverge.com",
+    "https://techcrunch.com"
+]
+
+# iOS Safari User Agent (iPhone 15 Pro, iOS 17)
+user_agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+
+# Check for new URLs every 15 seconds
+link_select_interval = 15
+
+# Link filtering rules
+[link]
+# Only crawl URLs from these domains
+allow = [
+    "^https://news\\.ycombinator\\.com/.*",
+    "^https://www\\.theverge\\.com/.*", 
+    "^https://techcrunch\\.com/.*"
+]
+
+# Skip these types of files and URLs
+deny = [
+    ".*\\.(pdf|zip|tar|gz|bz2|7z|rar)$",
+    ".*\\.(jpg|jpeg|png|gif|svg|webp|ico)$",
+    ".*\\.(mp3|mp4|avi|mkv|mov|wmv|flv)$",
+    ".*\\.(doc|docx|xls|xlsx|ppt|pptx)$",
+    ".*/login.*",
+    ".*/signup.*",
+    ".*/register.*",
+    ".*/api/.*",
+    ".*\\?print=.*",
+    ".*#comment.*"
+]
+
+# Extractor configuration for structured data extraction
+[extractor]
+
+# Pattern 1: Hacker News story pages
+[[extractor.patterns]]
+url_pattern = "^https://news\\.ycombinator\\.com/item\\?id=.*"
+
+[[extractor.patterns.rules]]
+name = "title"
+xpath = ".storylink, .titleline > a"
+
+[[extractor.patterns.rules]]
+name = "points"
+xpath = ".score"
+
+[[extractor.patterns.rules]]
+name = "author"
+xpath = ".hnuser"
+
+[[extractor.patterns.rules]]
+name = "comments"
+xpath = ".comment-tree .comment"
+
+# Pattern 2: The Verge articles
+[[extractor.patterns]]
+url_pattern = "^https://www\\.theverge\\.com/\\d{4}/.*"
+
+[[extractor.patterns.rules]]
+name = "title"
+xpath = "h1"
+
+[[extractor.patterns.rules]]
+name = "author"
+xpath = ".c-byline__author-name"
+
+[[extractor.patterns.rules]]
+name = "published_date"
+xpath = "time"
+
+[[extractor.patterns.rules]]
+name = "article_content"
+xpath = ".c-entry-content p"
+
+[[extractor.patterns.rules]]
+name = "tags"
+xpath = ".c-entry-group-labels__item"
+
+# Pattern 3: TechCrunch articles
+[[extractor.patterns]]
+url_pattern = "^https://techcrunch\\.com/\\d{4}/.*"
+
+[[extractor.patterns.rules]]
+name = "title"
+xpath = "h1.article__title"
+
+[[extractor.patterns.rules]]
+name = "author"
+xpath = ".article__byline a"
+
+[[extractor.patterns.rules]]
+name = "published_date"
+xpath = "time.article__published-date"
+
+[[extractor.patterns.rules]]
+name = "article_content"
+xpath = ".article-content p"
+
+[[extractor.patterns.rules]]
+name = "category"
+xpath = ".article__primary-category"
+
+[[extractor.patterns.rules]]
+name = "tags"
+xpath = ".article__tags a"
