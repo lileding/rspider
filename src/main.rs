@@ -141,14 +141,6 @@ async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf, 
     
     // Prepare seed URLs
     info!("Preparing {} seed URLs", config.seed_urls.len());
-    let now = chrono::Utc::now().timestamp();
-    let seed_links: Vec<rspider::actor::Link> = config.seed_urls.iter().map(|url| {
-        rspider::actor::Link {
-            url: url.clone(),
-            discovered_at: now,
-            last_crawled: None,
-        }
-    }).collect();
     
     // Create and spawn actors
     match Saver::new(actor_system.clone(), config.clone()) {
@@ -165,6 +157,18 @@ async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf, 
         Ok(extractor) => actor_system.run(extractor, 100).await,
         Err(e) => error!("Failed to create Extractor: {}", e),
     }
+    match Extractor::new(actor_system.clone(), config.clone()) {
+        Ok(extractor) => actor_system.run(extractor, 100).await,
+        Err(e) => error!("Failed to create Extractor: {}", e),
+    }
+    match Extractor::new(actor_system.clone(), config.clone()) {
+        Ok(extractor) => actor_system.run(extractor, 100).await,
+        Err(e) => error!("Failed to create Extractor: {}", e),
+    }
+    match Extractor::new(actor_system.clone(), config.clone()) {
+        Ok(extractor) => actor_system.run(extractor, 100).await,
+        Err(e) => error!("Failed to create Extractor: {}", e),
+    }
     
     match Selector::new(actor_system.clone(), config.clone()) {
         Ok(selector) => actor_system.run(selector, 100).await,
@@ -176,9 +180,10 @@ async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf, 
         Err(e) => error!("Failed to create Linker: {}", e),
     }
     
-    // Send initial seed URLs to Saver to save them, then to Crawler to start crawling
-    actor_system.send("Saver", Message::Links(seed_links.clone())).await?;
-    actor_system.send("Crawler", Message::Links(seed_links)).await?;
+    // Send seed URLs to Saver for injection into LinkDb
+    for url in config.seed_urls.iter() {
+        actor_system.send("Saver", Message::Link(url.clone())).await?;
+    }
     
     info!("All actors initialized and running. Press Ctrl+C to stop.");
     

@@ -46,28 +46,27 @@ impl Actor for Crawler {
                     debug!("Crawler received stop signal");
                     break;
                 }
-                Some(Message::Links(links)) => {
-                    for link in links {
-                        debug!("Crawling URL: {}", link.url);
-                        match self.crawl(link.url.clone()).await {
-                            Ok((http_code, content)) => {
-                                let now = chrono::Utc::now().timestamp();
-                                // Always send to saver, regardless of HTTP status
-                                let page_data = crate::pagedb::PageData {
-                                    url: link.url.clone(),
-                                    http_code,
-                                    last_crawled: now,
-                                    last_updated: Some(now),  // New content
-                                    content,
-                                    fields: HashMap::new(),
-                                };
-                                if let Err(e) = self.actor_system.send("Saver", Message::Content(page_data)).await {
-                                    error!("Failed to send to Saver: {}", e);
-                                }
+                Some(Message::Link(url)) => {
+                    debug!("Crawling URL: {}", url);
+                    match self.crawl(url.clone()).await {
+                        Ok((http_code, content)) => {
+                            let now = chrono::Utc::now().timestamp();
+                            // Always send to saver, regardless of HTTP status
+                            let page_data = crate::pagedb::PageData {
+                                url: url.clone(),
+                                http_code,
+                                last_crawled: now,
+                                last_updated: None,  // Not yet extracted
+                                content,
+                                fields: HashMap::new(),
+                                links: Vec::new(),  // Empty, will be filled by extractor
+                            };
+                            if let Err(e) = self.actor_system.send("Saver", Message::Page(page_data)).await {
+                                error!("Failed to send to Saver: {}", e);
                             }
-                            Err(e) => {
-                                error!("Failed to crawl {}: {}", link.url, e);
-                            }
+                        }
+                        Err(e) => {
+                            error!("Failed to crawl {}: {}", url, e);
                         }
                     }
                 }

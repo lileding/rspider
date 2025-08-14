@@ -14,6 +14,7 @@ pub struct PageData {
     pub last_crawled: i64,  // Unix timestamp
     pub last_updated: Option<i64>,  // Unix timestamp when content was updated
     pub fields: HashMap<String, Vec<String>>,
+    pub links: Vec<String>,  // Extracted links from the page
 }
 
 pub struct PageDb {
@@ -109,7 +110,7 @@ impl PageDb {
             )?;
         }
         
-        info!("Saved/updated page: {}", page_data.url);
+        info!("Saved page: {}", page_data.url);
         Ok(())
     }
     
@@ -134,6 +135,7 @@ impl PageDb {
                     last_crawled: row.get(3)?,
                     last_updated: row.get(4)?,
                     fields,
+                    links: Vec::new(),  // Links are not stored in DB, only used during processing
                 })
             },
         );
@@ -186,17 +188,18 @@ impl PageDb {
         Ok(urls)
     }
     
-    pub async fn list_pages_needing_extraction(&self) -> Result<Vec<String>> {
+    pub async fn list_pages_needing_extraction(&self, limit: usize) -> Result<Vec<String>> {
         let conn = self.conn.lock().unwrap();
         // Select successful pages where extraction hasn't been done yet or is outdated
         // (last_updated is NULL or <= last_crawled means fields haven't been extracted from latest content)
         let mut stmt = conn.prepare(
             "SELECT url FROM pages 
              WHERE http_code >= 200 AND http_code < 400 
-             AND (last_updated IS NULL OR last_updated <= last_crawled)"
+             AND (last_updated IS NULL OR last_updated <= last_crawled)
+             LIMIT ?1"
         )?;
         
-        let urls = stmt.query_map([], |row| {
+        let urls = stmt.query_map([limit], |row| {
             row.get(0)
         })?
         .collect::<std::result::Result<Vec<String>, _>>()?;

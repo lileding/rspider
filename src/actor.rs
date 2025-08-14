@@ -7,17 +7,10 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, error};
 
 #[derive(Debug, Clone)]
-pub struct Link {
-    pub url: String,
-    pub discovered_at: i64,  // Unix timestamp
-    pub last_crawled: Option<i64>,  // Unix timestamp when last crawled
-}
-
-#[derive(Debug, Clone)]
 pub enum Message {
     Stop,
-    Links(Vec<Link>),
-    Content(crate::pagedb::PageData),
+    Link(String),  // Single URL
+    Page(crate::pagedb::PageData),  // Page with extracted data and links
 }
 
 #[async_trait]

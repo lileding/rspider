@@ -22,6 +22,8 @@ pub struct Config {
     pub link_batch_size: usize,  // Number of links to send to crawler at once
     #[serde(default = "default_interval")]
     pub page_select_interval: u64,  // How often to select pages for extraction (seconds)
+    #[serde(default = "default_batch_size")]
+    pub page_batch_size: usize,  // Number of pages to send to extractor at once
     pub link: LinkConfig,
     pub extractor: ExtractorConfig,
 }

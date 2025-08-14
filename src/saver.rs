@@ -8,7 +8,13 @@ use regex::Regex;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, error};
-use url::Url;
+
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub url: String,
+    pub discovered_at: i64,  // Unix timestamp
+    pub last_crawled: Option<i64>,  // Unix timestamp when last crawled
+}
 
 pub struct LinkFilter {
     allow_patterns: Vec<Regex>,
@@ -80,74 +86,46 @@ impl Saver {
         })
     }
 
-    async fn handle_links(&self, links: Vec<crate::actor::Link>) -> Result<()> {
-        self.link_db.save_links(links).await?;
+    async fn handle_link(&self, url: &str) -> Result<()> {
+        // Handle forced injection of links (like seed URLs)
+        let now = chrono::Utc::now().timestamp();
+        let link = Link {
+            url: url.to_string(),
+            discovered_at: now,
+            last_crawled: None,
+        };
+        self.link_db.save_link(&link).await?;
+        debug!("Saved injected link: {}", url);
         Ok(())
     }
     
-    async fn handle_content(&self, page_data: &crate::pagedb::PageData) -> Result<()> {
-        // Update last_crawled in LinkDb
-        let link = crate::actor::Link {
+    async fn handle_page(&self, page_data: &crate::pagedb::PageData) -> Result<()> {
+        // Update last_crawled in LinkDb for this URL
+        let link = Link {
             url: page_data.url.clone(),
             discovered_at: page_data.last_crawled,  // This will be ignored in save_link if URL already exists
             last_crawled: Some(page_data.last_crawled),
         };
         self.link_db.save_link(&link).await?;
         
+        // Save extracted links to LinkDb (from extractor)
+        if !page_data.links.is_empty() {
+            let now = chrono::Utc::now().timestamp();
+            let new_links: Vec<Link> = page_data.links.iter().map(|url| {
+                Link {
+                    url: url.clone(),
+                    discovered_at: now,
+                    last_crawled: None,
+                }
+            }).collect();
+            self.link_db.save_links(new_links).await?;
+            debug!("Saved {} new links from {}", page_data.links.len(), page_data.url);
+        }
+        
         // Save or update the page
         self.page_db.save_or_update_page(page_data).await?;
         
-        // Only extract links from successful pages
-        if page_data.http_code >= 200 && page_data.http_code < 400 {
-            // If this is new content (not just extracted fields), extract and save links
-            if page_data.last_updated.is_none() || page_data.last_updated == Some(page_data.last_crawled) {
-                let links = self.extract_links(&page_data.content, &page_data.url)?;
-                let now = chrono::Utc::now().timestamp();
-                let link_structs: Vec<crate::actor::Link> = links.into_iter().map(|url| {
-                    crate::actor::Link {
-                        url,
-                        discovered_at: now,
-                        last_crawled: None,
-                    }
-                }).collect();
-                self.link_db.save_links(link_structs).await?;
-            }
-        }
-        
         Ok(())
-    }
-    
-    fn extract_links(&self, html: &str, base_url: &str) -> Result<Vec<String>> {
-        use scraper::{Html, Selector};
-        
-        let document = Html::parse_document(html);
-        let selector = Selector::parse("a[href]").map_err(|e| Error::Parse(e.to_string()))?;
-        
-        let mut links = Vec::new();
-        for element in document.select(&selector) {
-            if let Some(href) = element.value().attr("href") {
-                if let Ok(normalized) = Self::normalize_url(href, Some(base_url)) {
-                    // Only add links that pass the filter
-                    if self.link_filter.is_valid_link(&normalized) {
-                        links.push(normalized);
-                    }
-                }
-            }
-        }
-        
-        debug!("Extracted {} valid links from {}", links.len(), base_url);
-        Ok(links)
-    }
-    
-    fn normalize_url(url: &str, base_url: Option<&str>) -> Result<String> {
-        let parsed = if let Some(base) = base_url {
-            let base = Url::parse(base)?;
-            base.join(url)?
-        } else {
-            Url::parse(url)?
-        };
-        
-        Ok(parsed.to_string())
     }
 }
 
@@ -160,16 +138,16 @@ impl Actor for Saver {
                     debug!("Saver received stop signal");
                     break;
                 }
-                Some(Message::Links(links)) => {
-                    debug!("Handling {} links", links.len());
-                    if let Err(e) = self.handle_links(links).await {
-                        error!("Failed to handle links: {}", e);
+                Some(Message::Link(url)) => {
+                    debug!("Handling link injection: {}", url);
+                    if let Err(e) = self.handle_link(&url).await {
+                        error!("Failed to handle link: {}", e);
                     }
                 }
-                Some(Message::Content(page_data)) => {
-                    debug!("Handling content for {} (HTTP {})", page_data.url, page_data.http_code);
-                    if let Err(e) = self.handle_content(&page_data).await {
-                        error!("Failed to handle content for {}: {}", page_data.url, e);
+                Some(Message::Page(page_data)) => {
+                    debug!("Handling page for {} (HTTP {})", page_data.url, page_data.http_code);
+                    if let Err(e) = self.handle_page(&page_data).await {
+                        error!("Failed to handle page for {}: {}", page_data.url, e);
                     }
                 }
                 None => break,

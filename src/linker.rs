@@ -1,12 +1,13 @@
-use crate::actor::{Actor, ActorSystem, Link, Message};
+use crate::actor::{Actor, ActorSystem, Message};
 use crate::config::Config;
 use crate::error::Result;
 use crate::linkdb::LinkDb;
 use async_trait::async_trait;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::time::{interval, Duration};
-use tracing::{debug, info};
+use tracing::{debug, info, error};
 
 pub struct Linker {
     actor_system: Arc<ActorSystem>,
@@ -24,24 +25,20 @@ impl Linker {
         })
     }
 
-    async fn select_links(&self, limit: usize) -> Result<Vec<Link>> {
+    async fn select_links(&self, queue: &mut VecDeque<String>) -> Result<()> {
         let urls = self.link_db.get_uncrawled_links(self.config.link_crawl_interval).await?;
         
-        let mut selected = Vec::new();
-        let now = chrono::Utc::now().timestamp();
-        
-        for url in urls.into_iter().take(limit) {
-            selected.push(Link {
-                url,
-                discovered_at: now,  // Will be ignored by LinkDb if already exists
-                last_crawled: None,  // Not crawled yet!
-            });
+        let selected_count = urls.len().min(self.config.link_batch_size);
+        if selected_count > 0 {
+            info!("Selected {} links for crawling", selected_count);
         }
         
-        debug!("Selected {} links for crawling", selected.len());
-        Ok(selected)
+        for url in urls.into_iter().take(self.config.link_batch_size) {
+            queue.push_back(url);
+        }
+        
+        Ok(())
     }
-
 
 }
 
@@ -49,31 +46,58 @@ impl Linker {
 impl Actor for Linker {
     async fn run(&self, mut rx: mpsc::Receiver<Message>) {
         let mut interval = interval(Duration::from_secs(self.config.link_select_interval));
+        let mut queue: VecDeque<String> = VecDeque::new();
         
         loop {
-            tokio::select! {
-                Some(msg) = rx.recv() => {
-                    match msg {
-                        Message::Stop => {
-                            debug!("Linker received stop signal");
-                            break;
+            if queue.is_empty() {
+                // Queue is empty, wait for Stop message or interval tick
+                tokio::select! {
+                    Some(msg) = rx.recv() => {
+                        match msg {
+                            Message::Stop => {
+                                debug!("Linker received stop signal");
+                                return;
+                            }
+                            _ => {}
                         }
-                        _ => {}
+                    }
+                    _ = interval.tick() => {
+                        // Select links and add to queue
+                        if let Err(e) = self.select_links(&mut queue).await {
+                            error!("Error selecting links: {}", e);
+                        }
                     }
                 }
-                _ = interval.tick() => {
-                    match self.select_links(self.config.link_batch_size).await {
-                        Ok(links) if !links.is_empty() => {
-                            info!("Linker selected {} links", links.len());
-                            if let Err(e) = self.actor_system.send("Crawler", Message::Links(links)).await {
-                                tracing::error!("Failed to send links to Crawler: {}", e);
+            } else {
+                // Queue has links, send them one by one
+                while let Some(url) = queue.pop_front() {
+                    // Try to send the link
+                    tokio::select! {
+                        Some(msg) = rx.recv() => {
+                            match msg {
+                                Message::Stop => {
+                                    debug!("Linker received stop signal");
+                                    return;
+                                }
+                                _ => {
+                                    // Put the url back and handle the message
+                                    queue.push_front(url);
+                                }
                             }
                         }
-                        Ok(_) => {
-                            debug!("No links ready for crawling");
-                        }
-                        Err(e) => {
-                            tracing::error!("Error selecting links: {}", e);
+                        result = self.actor_system.send("Crawler", Message::Link(url.clone())) => {
+                            match result {
+                                Ok(_) => {
+                                    debug!("Sent link to Crawler: {}", url);
+                                    // Successfully sent, continue to next link
+                                }
+                                Err(e) => {
+                                    error!("Failed to send link to Crawler: {}", e);
+                                    // Put it back for retry
+                                    queue.push_front(url);
+                                    break; // Exit inner loop to check for Stop message
+                                }
+                            }
                         }
                     }
                 }

@@ -1,15 +1,8 @@
 use crate::error::Result;
+use crate::saver::Link;
 use rusqlite::{Connection, params};
-use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
-use tracing::debug;
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct LinkInfo {
-    pub url: String,
-    pub discovered_at: i64,  // Unix timestamp
-    pub last_crawled: Option<i64>,  // Unix timestamp when last crawled
-}
+use tracing::info;
 
 pub struct LinkDb {
     conn: Arc<Mutex<Connection>>,
@@ -44,7 +37,7 @@ impl LinkDb {
         })
     }
 
-    pub async fn save_link(&self, link: &crate::actor::Link) -> Result<()> {
+    pub async fn save_link(&self, link: &Link) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         
         // Use INSERT OR REPLACE but preserve discovered_at if it already exists
@@ -56,11 +49,11 @@ impl LinkDb {
             params![link.url, link.discovered_at, link.last_crawled],
         )?;
         
-        debug!("Saved link: {}", link.url);
+        info!("Saved link: {}", link.url);
         Ok(())
     }
 
-    pub async fn save_links(&self, links: Vec<crate::actor::Link>) -> Result<()> {
+    pub async fn save_links(&self, links: Vec<Link>) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let tx = conn.unchecked_transaction()?;
         
@@ -72,6 +65,7 @@ impl LinkDb {
                     last_crawled = excluded.last_crawled",
                 params![link.url, link.discovered_at, link.last_crawled],
             )?;
+            info!("Saved link: {}", link.url);
         }
         
         tx.commit()?;
@@ -90,18 +84,18 @@ impl LinkDb {
         Ok(links)
     }
     
-    pub async fn get_all_links_with_info(&self) -> Result<Vec<LinkInfo>> {
+    pub async fn get_all_links_with_info(&self) -> Result<Vec<Link>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare("SELECT url, discovered_at, last_crawled FROM links ORDER BY discovered_at DESC")?;
         
         let links = stmt.query_map([], |row| {
-            Ok(LinkInfo {
+            Ok(Link {
                 url: row.get(0)?,
                 discovered_at: row.get(1)?,
                 last_crawled: row.get(2)?,
             })
         })?
-        .collect::<std::result::Result<Vec<LinkInfo>, rusqlite::Error>>()?;
+        .collect::<std::result::Result<Vec<Link>, rusqlite::Error>>()?;
         
         Ok(links)
     }
