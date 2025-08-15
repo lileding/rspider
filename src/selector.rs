@@ -1,113 +1,97 @@
-use crate::actor::{Actor, ActorSystem, Message};
+use actix::prelude::*;
 use crate::config::Config;
-use crate::error::Result;
+use crate::messages::{SelectPages, PageData};
 use crate::pagedb::PageDb;
-use async_trait::async_trait;
-use std::collections::VecDeque;
 use std::sync::Arc;
-use tokio::sync::mpsc;
-use tokio::time::{interval, Duration};
-use tracing::{debug, info, error};
+use std::time::Duration;
+use tracing::{debug, error, info};
 
 pub struct Selector {
-    actor_system: Arc<ActorSystem>,
     config: Config,
     page_db: Arc<PageDb>,
+    extractor: Addr<crate::extractor::Extractor>,
 }
 
 impl Selector {
-    pub fn new(actor_system: Arc<ActorSystem>, config: Config) -> Result<Self> {
+    pub fn new(
+        config: Config,
+        extractor: Addr<crate::extractor::Extractor>,
+    ) -> crate::error::Result<Self> {
         let page_db = Arc::new(PageDb::new(&config.save_path)?);
         Ok(Self {
-            actor_system,
             config,
             page_db,
+            extractor,
         })
-    }
-
-    async fn select_pages(&self, queue: &mut VecDeque<crate::pagedb::PageData>) -> Result<()> {
-        // Only select successful pages that need extraction
-        // (last_updated is NULL or <= last_crawled)
-        let urls = self.page_db.list_pages_needing_extraction(self.config.page_batch_size).await?;
-        
-        if !urls.is_empty() {
-            info!("Selected {} pages for extraction", urls.len());
-        }
-        
-        for url in urls {
-            if let Some(page_data) = self.page_db.get_page(&url).await? {
-                queue.push_back(page_data);
-            }
-        }
-        
-        Ok(())
     }
 }
 
-#[async_trait]
 impl Actor for Selector {
-    async fn run(&self, mut rx: mpsc::Receiver<Message>) {
-        let mut interval = interval(Duration::from_secs(self.config.page_select_interval));
-        let mut queue: VecDeque<crate::pagedb::PageData> = VecDeque::new();
+    type Context = Context<Self>;
+
+    fn started(&mut self, ctx: &mut Self::Context) {
+        info!("Selector actor started");
         
-        loop {
-            if queue.is_empty() {
-                // Queue is empty, wait for Stop message or interval tick
-                tokio::select! {
-                    Some(msg) = rx.recv() => {
-                        match msg {
-                            Message::Stop => {
-                                debug!("Selector received stop signal");
-                                return;
+        // Trigger initial page selection immediately
+        ctx.address().do_send(SelectPages);
+        
+        // Schedule periodic page selection
+        ctx.run_interval(
+            Duration::from_secs(self.config.page_select_interval),
+            |_act, ctx| {
+                ctx.address().do_send(SelectPages);
+            },
+        );
+    }
+
+    fn stopped(&mut self, _ctx: &mut Self::Context) {
+        info!("Selector actor stopped");
+    }
+}
+
+// Handler for page selection (both periodic and manual)
+impl Handler<SelectPages> for Selector {
+    type Result = ResponseActFuture<Self, ()>;
+
+    fn handle(&mut self, _msg: SelectPages, _ctx: &mut Self::Context) -> Self::Result {
+        let page_db = self.page_db.clone();
+        let extractor = self.extractor.clone();
+        let batch_size = self.config.page_batch_size;
+
+        Box::pin(
+            async move {
+                match page_db.list_pages_needing_extraction(batch_size).await {
+                    Ok(urls) => {
+                        if !urls.is_empty() {
+                            info!("Selected {} pages for extraction", urls.len());
+                            
+                            for url in urls {
+                                if let Ok(Some(db_page_data)) = page_db.get_page(&url).await {
+                                    // Convert database PageData to message PageData
+                                    let msg_page_data = PageData {
+                                        url: db_page_data.url,
+                                        http_code: db_page_data.http_code,
+                                        content: db_page_data.content,
+                                        last_crawled: db_page_data.last_crawled,
+                                        last_updated: db_page_data.last_updated,
+                                        fields: db_page_data.fields,
+                                        links: db_page_data.links,
+                                    };
+                                    extractor.do_send(msg_page_data);
+                                } else {
+                                    debug!("Could not fetch page data for {}", url);
+                                }
                             }
-                            _ => {}
+                        } else {
+                            debug!("No pages need extraction");
                         }
                     }
-                    _ = interval.tick() => {
-                        // Select pages and add to queue
-                        if let Err(e) = self.select_pages(&mut queue).await {
-                            error!("Error selecting pages: {}", e);
-                        }
-                    }
-                }
-            } else {
-                // Queue has pages, send them one by one
-                while let Some(page_data) = queue.pop_front() {
-                    // Try to send the page
-                    tokio::select! {
-                        Some(msg) = rx.recv() => {
-                            match msg {
-                                Message::Stop => {
-                                    debug!("Selector received stop signal");
-                                    return;
-                                }
-                                _ => {
-                                    // Put the page back and handle the message
-                                    queue.push_front(page_data);
-                                }
-                            }
-                        }
-                        result = self.actor_system.send("Extractor", Message::Page(page_data.clone())) => {
-                            match result {
-                                Ok(_) => {
-                                    debug!("Sent page to Extractor: {}", page_data.url);
-                                    // Successfully sent, continue to next page
-                                }
-                                Err(e) => {
-                                    error!("Failed to send page to Extractor: {}", e);
-                                    // Put it back for retry
-                                    queue.push_front(page_data);
-                                    break; // Exit inner loop to check for Stop message
-                                }
-                            }
-                        }
+                    Err(e) => {
+                        error!("Error selecting pages: {}", e);
                     }
                 }
             }
-        }
-    }
-
-    fn name(&self) -> &str {
-        "Selector"
+            .into_actor(self),
+        )
     }
 }

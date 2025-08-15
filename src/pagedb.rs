@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tracing::info;
+use tracing::debug;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageData {
@@ -110,7 +110,7 @@ impl PageDb {
             )?;
         }
         
-        info!("Saved page: {}", page_data.url);
+        debug!("Saved page: {}", page_data.url);
         Ok(())
     }
     
@@ -205,5 +205,25 @@ impl PageDb {
         .collect::<std::result::Result<Vec<String>, _>>()?;
         
         Ok(urls)
+    }
+
+    pub async fn get_statistics(&self) -> Result<(usize, usize)> {
+        let conn = self.conn.lock().unwrap();
+        
+        // Total pages (successful crawls)
+        let total_pages: usize = conn.query_row(
+            "SELECT COUNT(*) FROM pages WHERE http_code >= 200 AND http_code < 400",
+            [],
+            |row| row.get(0),
+        )?;
+        
+        // Extracted pages (have last_updated timestamp > last_crawled)
+        let extracted_pages: usize = conn.query_row(
+            "SELECT COUNT(*) FROM pages WHERE http_code >= 200 AND http_code < 400 AND last_updated IS NOT NULL AND last_updated > last_crawled",
+            [],
+            |row| row.get(0),
+        )?;
+        
+        Ok((total_pages, extracted_pages))
     }
 }

@@ -1,16 +1,17 @@
 # RSpider
 
-A high-performance, async web crawler built in Rust using an actor-based architecture.
+A high-performance, async web crawler built in Rust using the Actix actor framework.
 
 ## Features
 
-- **Actor-Based Architecture**: Concurrent processing with natural backpressure
+- **Actix Actor Framework**: Robust actor system with built-in supervision and fault tolerance
 - **Async/Await**: Built on Tokio for efficient I/O operations
 - **Smart Crawling**: Configurable crawl intervals and batch processing
 - **Data Extraction**: Extract structured data using CSS selectors
-- **SQLite Storage**: Persistent storage with concurrent read access
+- **SQLite Storage**: Persistent storage with concurrent read access using WAL mode
 - **URL Filtering**: Regex-based allow/deny rules for link filtering
 - **Graceful Shutdown**: Proper cleanup on SIGINT/SIGTERM
+- **Statistics Dashboard**: Built-in `stat` command to monitor crawling progress
 
 ## Installation
 
@@ -89,6 +90,9 @@ rspider --config config.toml run
 # Stop a running crawler
 rspider --pid run/rspider.pid stop
 
+# Show crawling statistics
+rspider --config config.toml stat
+
 # List discovered links
 rspider --config config.toml links
 
@@ -109,7 +113,7 @@ rspider --config config.toml view "https://example.com/page"
 
 ## Architecture
 
-RSpider uses an actor-based architecture with the following components:
+RSpider uses the Actix actor framework with the following components:
 
 ### Actors
 
@@ -122,15 +126,15 @@ RSpider uses an actor-based architecture with the following components:
 ### Message Flow
 
 ```
-Linker -----(URL)-----> Crawler
-                           |
-                      (Page Data)
-                           v
-                        Saver <---(Page + Links)--- Extractor
-                           |                            ^
-                    (Stores to DB)                 (Page Data)
-                                                        |
-                                                   Selector
+Linker -----(CrawlUrl)-----> Crawler
+                                |
+                           (PageData)
+                                v
+                             Saver <---(PageData + Links)--- Extractor
+                                |                                ^
+                      (Stores to LinkDb & PageDb)          (PageData)
+                                                                |
+                                                           Selector
 ```
 
 ### Databases
@@ -240,21 +244,27 @@ link_crawl_interval = 7200    # Longer cooldown between re-crawls
 page_select_interval = 30     # Process extractions more frequently
 ```
 
-### Multiple Actor Instances
+### Statistics Monitoring
 
-The actor system supports running multiple instances of the same actor type:
+Monitor your crawler's progress with the built-in statistics command:
 
-```rust
-// In main.rs, you can spawn multiple extractors for parallel processing
-match Extractor::new(actor_system.clone(), config.clone()) {
-    Ok(extractor) => actor_system.run(extractor, 100).await,
-    Err(e) => error!("Failed to create Extractor: {}", e),
-}
-// Spawn another instance
-match Extractor::new(actor_system.clone(), config.clone()) {
-    Ok(extractor) => actor_system.run(extractor, 100).await,
-    Err(e) => error!("Failed to create Extractor: {}", e),
-}
+```bash
+$ rspider stat
+
+=== Spider Statistics ===
+
+Links:
+  Total discovered:    1543
+  Crawled:             892
+  Pending crawl:       651
+
+Pages:
+  Total crawled:       892
+  Extracted:           745
+  Pending extract:     147
+
+Crawl progress:       57.8%
+Extract progress:     83.5%
 ```
 
 ## License
@@ -267,7 +277,8 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 ## Acknowledgments
 
-- Built with [Tokio](https://tokio.rs/) for async runtime
-- Uses [reqwest](https://github.com/seanmonstar/reqwest) for HTTP client
+- Built with [Actix](https://actix.rs/) actor framework
+- Async runtime powered by [Tokio](https://tokio.rs/)
+- HTTP client using [reqwest](https://github.com/seanmonstar/reqwest)
 - HTML parsing with [scraper](https://github.com/causal-agent/scraper)
 - Database operations with [rusqlite](https://github.com/rusqlite/rusqlite)

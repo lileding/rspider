@@ -1,18 +1,18 @@
+use actix::prelude::*;
 use clap::{Parser, Subcommand};
 use rspider::{Config, Result};
-use rspider::actor::{ActorSystem, Message};
+use rspider::linkdb::LinkDb;
+use rspider::pagedb::PageDb;
+use rspider::messages::InjectLink;
 use rspider::crawler::Crawler;
 use rspider::extractor::Extractor;
 use rspider::linker::Linker;
-use rspider::linkdb::LinkDb;
-use rspider::pagedb::PageDb;
 use rspider::saver::Saver;
 use rspider::selector::Selector;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
-use tokio::signal;
 use tracing::{debug, info, error};
 use tracing_subscriber::fmt;
 use tracing_subscriber::prelude::*;
@@ -60,6 +60,7 @@ enum Commands {
     Links,
     Pages,
     View { url: String },
+    Stat,
 }
 
 fn resolve_path(root: &Path, relative: &str) -> PathBuf {
@@ -71,9 +72,8 @@ fn resolve_path(root: &Path, relative: &str) -> PathBuf {
 }
 
 fn setup_logging(log_path: &str, root: &Path) -> Result<()> {
-    // Use RUST_LOG env var for filter, default to DEBUG if not set
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("DEBUG"));
+        .unwrap_or_else(|_| EnvFilter::new("INFO"));
     
     if log_path == "-" {
         tracing_subscriber::registry()
@@ -99,8 +99,7 @@ fn setup_logging(log_path: &str, root: &Path) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let cli = Cli::parse();
     
     let root = Path::new(&cli.root);
@@ -112,13 +111,21 @@ async fn main() -> Result<()> {
     let save_path = resolve_path(root, &cli.save);
     let log_path = resolve_path(root, &cli.log);
 
-    match cli.command {
-        Commands::Run => run_spider(config_path, pid_path, save_path, log_path).await,
-        Commands::Stop => stop_spider(pid_path).await,
-        Commands::Links => list_links(config_path, save_path).await,
-        Commands::Pages => list_pages(config_path, save_path).await,
-        Commands::View { url } => view_page(config_path, save_path, url).await,
-    }
+    // Use Actix runtime
+    let system = System::new();
+    
+    let result = system.block_on(async move {
+        match cli.command {
+            Commands::Run => run_spider(config_path, pid_path, save_path, log_path).await,
+            Commands::Stop => stop_spider(pid_path).await,
+            Commands::Links => list_links(config_path, save_path).await,
+            Commands::Pages => list_pages(config_path, save_path).await,
+            Commands::View { url } => view_page(config_path, save_path, url).await,
+            Commands::Stat => show_statistics(config_path, save_path).await,
+        }
+    });
+    
+    result
 }
 
 async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf, log_path: PathBuf) -> Result<()> {
@@ -136,60 +143,64 @@ async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf, 
     debug!("Creating save directory: {:?}", save_path);
     fs::create_dir_all(&save_path)?;
     
-    // Create actor system
-    let actor_system = ActorSystem::new();
+    info!("Starting actors...");
     
-    // Prepare seed URLs
-    info!("Preparing {} seed URLs", config.seed_urls.len());
+    // Create Saver actor
+    let saver = match Saver::new(config.clone()) {
+        Ok(s) => s.start(),
+        Err(e) => {
+            error!("Failed to create Saver: {}", e);
+            return Err(e);
+        }
+    };
     
-    // Create and spawn actors
-    match Saver::new(actor_system.clone(), config.clone()) {
-        Ok(saver) => actor_system.run(saver, 100).await,
-        Err(e) => error!("Failed to create Saver: {}", e),
-    }
+    // Create Crawler actor
+    let crawler = match Crawler::new(config.clone(), saver.clone()) {
+        Ok(c) => c.start(),
+        Err(e) => {
+            error!("Failed to create Crawler: {}", e);
+            return Err(e);
+        }
+    };
     
-    match Crawler::new(actor_system.clone(), config.clone()) {
-        Ok(crawler) => actor_system.run(crawler, 100).await,
-        Err(e) => error!("Failed to create Crawler: {}", e),
-    }
+    // Create Extractor actor
+    let extractor = match Extractor::new(config.clone(), saver.clone()) {
+        Ok(e) => e.start(),
+        Err(e) => {
+            error!("Failed to create Extractor: {}", e);
+            return Err(e);
+        }
+    };
     
-    match Extractor::new(actor_system.clone(), config.clone()) {
-        Ok(extractor) => actor_system.run(extractor, 100).await,
-        Err(e) => error!("Failed to create Extractor: {}", e),
-    }
-    match Extractor::new(actor_system.clone(), config.clone()) {
-        Ok(extractor) => actor_system.run(extractor, 100).await,
-        Err(e) => error!("Failed to create Extractor: {}", e),
-    }
-    match Extractor::new(actor_system.clone(), config.clone()) {
-        Ok(extractor) => actor_system.run(extractor, 100).await,
-        Err(e) => error!("Failed to create Extractor: {}", e),
-    }
-    match Extractor::new(actor_system.clone(), config.clone()) {
-        Ok(extractor) => actor_system.run(extractor, 100).await,
-        Err(e) => error!("Failed to create Extractor: {}", e),
-    }
+    // Create Selector actor
+    let _selector = match Selector::new(config.clone(), extractor.clone()) {
+        Ok(s) => s.start(),
+        Err(e) => {
+            error!("Failed to create Selector: {}", e);
+            return Err(e);
+        }
+    };
     
-    match Selector::new(actor_system.clone(), config.clone()) {
-        Ok(selector) => actor_system.run(selector, 100).await,
-        Err(e) => error!("Failed to create Selector: {}", e),
-    }
+    // Create Linker actor
+    let _linker = match Linker::new(config.clone(), crawler.clone()) {
+        Ok(l) => l.start(),
+        Err(e) => {
+            error!("Failed to create Linker: {}", e);
+            return Err(e);
+        }
+    };
     
-    match Linker::new(actor_system.clone(), config.clone()) {
-        Ok(linker) => actor_system.run(linker, 100).await,
-        Err(e) => error!("Failed to create Linker: {}", e),
-    }
-    
-    // Send seed URLs to Saver for injection into LinkDb
+    // Send seed URLs to Saver for injection
+    info!("Injecting {} seed URLs", config.seed_urls.len());
     for url in config.seed_urls.iter() {
-        actor_system.send("Saver", Message::Link(url.clone())).await?;
+        saver.do_send(InjectLink(url.clone()));
     }
     
     info!("All actors initialized and running. Press Ctrl+C to stop.");
     
     // Wait for SIGINT (Ctrl+C) or SIGTERM
     tokio::select! {
-        _ = signal::ctrl_c() => {
+        _ = tokio::signal::ctrl_c() => {
             info!("Received SIGINT (Ctrl+C), stopping Spider");
         }
         _ = wait_for_sigterm() => {
@@ -197,8 +208,8 @@ async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf, 
         }
     }
     
-    // Stop all actors
-    actor_system.stop().await?;
+    // Stop the actor system
+    System::current().stop();
     
     // Give actors time to shut down cleanly
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
@@ -216,7 +227,6 @@ async fn wait_for_sigterm() {
 
 #[cfg(not(unix))]
 async fn wait_for_sigterm() {
-    // On Windows, we just wait forever since SIGTERM doesn't exist
     std::future::pending::<()>().await;
 }
 
@@ -336,6 +346,7 @@ async fn view_page(_config_path: PathBuf, save_path: PathBuf, url: String) -> Re
     match page_db.get_page(&url).await? {
         Some(page_data) => {
             println!("URL: {}", page_data.url);
+            println!("HTTP Code: {}", page_data.http_code);
             println!("Last crawled: {}", chrono::DateTime::from_timestamp(page_data.last_crawled, 0).unwrap());
             if let Some(updated) = page_data.last_updated {
                 println!("Last updated: {}", chrono::DateTime::from_timestamp(updated, 0).unwrap());
@@ -371,5 +382,41 @@ fn write_pidfile(pidfile: &Path) -> Result<()> {
 
 fn remove_pidfile(pidfile: &Path) -> Result<()> {
     fs::remove_file(pidfile).ok();
+    Ok(())
+}
+
+async fn show_statistics(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
+    let link_db = LinkDb::new(save_path.to_str().unwrap())?;
+    let page_db = PageDb::new(save_path.to_str().unwrap())?;
+    
+    let (total_links, crawled_links) = link_db.get_statistics().await?;
+    let (total_pages, extracted_pages) = page_db.get_statistics().await?;
+    
+    let uncrawled_links = total_links - crawled_links;
+    let unextracted_pages = total_pages - extracted_pages;
+    
+    println!("=== Spider Statistics ===");
+    println!();
+    println!("Links:");
+    println!("  Total discovered:  {:>6}", total_links);
+    println!("  Crawled:          {:>6}", crawled_links);
+    println!("  Pending crawl:    {:>6}", uncrawled_links);
+    println!();
+    println!("Pages:");
+    println!("  Total crawled:    {:>6}", total_pages);
+    println!("  Extracted:        {:>6}", extracted_pages);
+    println!("  Pending extract:  {:>6}", unextracted_pages);
+    println!();
+    
+    if total_links > 0 {
+        let crawl_percentage = (crawled_links as f64 / total_links as f64) * 100.0;
+        println!("Crawl progress:     {:>5.1}%", crawl_percentage);
+    }
+    
+    if total_pages > 0 {
+        let extract_percentage = (extracted_pages as f64 / total_pages as f64) * 100.0;
+        println!("Extract progress:   {:>5.1}%", extract_percentage);
+    }
+    
     Ok(())
 }

@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::saver::Link;
 use rusqlite::{Connection, params};
 use std::sync::{Arc, Mutex};
-use tracing::info;
+use tracing::debug;
 
 pub struct LinkDb {
     conn: Arc<Mutex<Connection>>,
@@ -49,7 +49,7 @@ impl LinkDb {
             params![link.url, link.discovered_at, link.last_crawled],
         )?;
         
-        info!("Saved link: {}", link.url);
+        debug!("Saved link: {}", link.url);
         Ok(())
     }
 
@@ -58,14 +58,14 @@ impl LinkDb {
         let tx = conn.unchecked_transaction()?;
         
         for link in links {
+            // For newly discovered links, don't overwrite last_crawled if it exists
             tx.execute(
                 "INSERT INTO links (url, discovered_at, last_crawled) 
                  VALUES (?1, ?2, ?3)
-                 ON CONFLICT(url) DO UPDATE SET
-                    last_crawled = excluded.last_crawled",
+                 ON CONFLICT(url) DO NOTHING",
                 params![link.url, link.discovered_at, link.last_crawled],
             )?;
-            info!("Saved link: {}", link.url);
+            debug!("Saved link: {}", link.url);
         }
         
         tx.commit()?;
@@ -127,5 +127,25 @@ impl LinkDb {
             |row| row.get(0),
         )?;
         Ok(count > 0)
+    }
+
+    pub async fn get_statistics(&self) -> Result<(usize, usize)> {
+        let conn = self.conn.lock().unwrap();
+        
+        // Total discovered links
+        let total_links: usize = conn.query_row(
+            "SELECT COUNT(*) FROM links",
+            [],
+            |row| row.get(0),
+        )?;
+        
+        // Crawled links (have last_crawled timestamp)
+        let crawled_links: usize = conn.query_row(
+            "SELECT COUNT(*) FROM links WHERE last_crawled IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        
+        Ok((total_links, crawled_links))
     }
 }

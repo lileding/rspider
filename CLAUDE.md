@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-RSpider is an async web crawler built in Rust using an actor-based architecture. It crawls websites, extracts structured data using CSS/XPath selectors, and stores pages and links in SQLite databases.
+RSpider is an async web crawler built in Rust using the Actix actor framework. It crawls websites, extracts structured data using CSS/XPath selectors, and stores pages and links in SQLite databases.
 
 ## Build and Development Commands
 
@@ -17,6 +17,18 @@ cargo build
 
 # Run with custom config
 cargo run -- --root /path/to/root --config config.toml run
+
+# Show spider statistics
+cargo run -- stat
+
+# List all discovered links
+cargo run -- links
+
+# List all crawled pages
+cargo run -- pages
+
+# View a specific page
+cargo run -- view "http://example.com"
 
 # Run tests
 cargo test
@@ -37,17 +49,18 @@ cargo build --release
 ## Architecture
 
 ### Actor System
-The codebase implements an advanced actor model with:
-- Name-based routing with round-robin load balancing
-- Blocking send that waits for actors to be ready
-- Support for multiple instances of the same actor type
-- Natural backpressure through message processing
+The codebase uses the Actix actor framework with:
+- Built-in message passing and lifecycle management
+- Automatic supervision and fault tolerance
+- Async message handlers with ResponseActFuture
+- Periodic task scheduling with ctx.run_interval()
 
 Key principles:
-- Actors should NOT use `Arc<Mutex<>>` for internal state
-- All actors take only `(actor_system, config)` as constructor arguments
-- Each actor creates its own database connections internally
-- Actors use queues for batch processing with configurable limits
+- Actors communicate via Actix messages (defined in `messages.rs`)
+- Each actor takes `Config` and dependencies (other actor addresses) as constructor arguments
+- Database connections are wrapped in Arc for sharing across async blocks
+- Actors trigger initial work immediately on startup, then continue periodically
+- LinkFilter is created once and reused via Arc to avoid recompiling regex patterns
 
 ### Core Actors
 
@@ -57,32 +70,35 @@ Key principles:
 4. **Saver** (`src/saver.rs`): Persists pages and extracted links to databases, handles seed URL injection
 5. **Selector** (`src/selector.rs`): Periodically selects pages needing extraction, sends them one by one to Extractor using a queue
 
-### Message Types
-- `Message::Stop`: Stops an actor
-- `Message::Link(String)`: Single URL to crawl
-- `Message::Page(PageData)`: Page with content, HTTP status, extracted data and links
+### Message Types (in `messages.rs`)
+- `CrawlUrl(String)`: Single URL to crawl
+- `PageData`: Page with content, HTTP status, extracted data and links
+- `InjectLink(String)`: Seed URL to inject into the system
+- `SelectLinks`: Trigger link selection in Linker
+- `SelectPages`: Trigger page selection in Selector
+- `Stop`: Stop message for graceful shutdown
 
 ### Message Flow
 ```
-Linker -----(Link)-----> Crawler
-  ^                         |
-  |                    (Page with content)
-  |                         v
-(reads LinkDb)           Saver <---(Page with links)--- Extractor
-                          |                                  ^
-                    (writes to LinkDb & PageDb)         (Page)
-                                                             |
-                                                        Selector
-                                                             |
-                                                    (reads PageDb)
+Linker -----(CrawlUrl)-----> Crawler
+  ^                             |
+  |                        (PageData)
+  |                             v
+(reads LinkDb)               Saver <---(PageData with links)--- Extractor
+                              |                                     ^
+                    (writes to LinkDb & PageDb)              (PageData)
+                                                                    |
+                                                               Selector
+                                                                    |
+                                                           (reads PageDb)
 ```
 
-- Linker reads uncrawled URLs from LinkDb and sends Link messages to Crawler one by one
-- Crawler fetches pages and sends Page messages to Saver
-- Selector reads pages needing extraction from PageDb and sends Page messages to Extractor
-- Extractor extracts both structured data and links, sends updated Page to Saver
+- Linker reads uncrawled URLs from LinkDb and sends CrawlUrl messages to Crawler
+- Crawler fetches pages and sends PageData messages to Saver
+- Selector reads pages needing extraction from PageDb and sends PageData messages to Extractor
+- Extractor extracts both structured data and links, sends updated PageData to Saver
 - Saver writes pages to PageDb and extracted links to LinkDb
-- Seed URLs are injected via Link messages to Saver
+- Seed URLs are injected via InjectLink messages to Saver
 
 ### Database Storage
 - **LinkDb**: SQLite database storing discovered URLs with timestamps and crawl status
@@ -106,16 +122,15 @@ Configuration is in TOML format with:
 
 ## Important Implementation Details
 
-- The Actor trait signature: `async fn run(&self, rx: mpsc::Receiver<Message>)`
-- All actors take only `(actor_system: Arc<ActorSystem>, config: Config)` as constructor arguments
-- Linker and Selector use internal queues for batch processing with configurable limits
+- Actors implement the Actix `Actor` trait and message handlers
+- Actors trigger initial work in `started()` method, then continue periodically
+- `save_link()` updates crawl timestamps, `save_links()` only inserts new links
 - Extractor parses HTML once to extract both links and structured data
-- Saver handles both Page messages (from Crawler/Extractor) and Link messages (seed URL injection)
+- Saver handles both PageData messages (from Crawler/Extractor) and InjectLink messages (seed URLs)
 - Link struct is defined in `saver.rs` as it's only used for database operations
-- ActorSystem provides blocking `send()` that waits for target actor to be ready
-- Queue-based actors (Linker, Selector) implement complex control flow:
-  - Empty queue: wait for Stop or interval tick
-  - Non-empty queue: pop and send items one by one
+- LinkFilter validates URLs against allow/deny regex patterns
+- Critical bug fix: discovered links no longer overwrite existing crawl timestamps
+- Pages are intentionally saved before extraction to support re-extraction strategies
 
 ## Testing Focus Areas
 
