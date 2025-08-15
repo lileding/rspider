@@ -10,15 +10,21 @@ use tracing::{debug, info};
 use url::Url;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct XPathRule {
+pub struct CssRule {
     pub name: String,
-    pub xpath: String,
+    pub selector: String,
+    #[serde(default = "default_content_type")]
+    pub content: String,  // "text" or "html", defaults to "text"
+}
+
+fn default_content_type() -> String {
+    "text".to_string()
 }
 
 #[derive(Debug, Clone)]
 pub struct ExtractorPattern {
     pub url_pattern: Regex,
-    pub rules: Vec<XPathRule>,
+    pub rules: Vec<CssRule>,
 }
 
 pub struct Extractor {
@@ -43,7 +49,7 @@ impl Extractor {
                 debug!("URL {} matches pattern, extracting data", url);
 
                 for rule in &pattern.rules {
-                    if let Ok(values) = self.extract_by_xpath(document, &rule.xpath) {
+                    if let Ok(values) = self.extract_by_css_selector(document, &rule.selector, &rule.content) {
                         if !values.is_empty() {
                             fields.insert(rule.name.clone(), values);
                         }
@@ -56,14 +62,24 @@ impl Extractor {
         fields
     }
 
-    fn extract_by_xpath(&self, document: &Html, xpath: &str) -> Result<Vec<String>> {
-        let selector = Selector::parse(xpath).map_err(|e| Error::Parse(e.to_string()))?;
+    fn extract_by_css_selector(&self, document: &Html, css_selector: &str, content_type: &str) -> Result<Vec<String>> {
+        let selector = Selector::parse(css_selector).map_err(|e| Error::Parse(e.to_string()))?;
 
         let mut values = Vec::new();
         for element in document.select(&selector) {
-            let text = element.text().collect::<String>().trim().to_string();
-            if !text.is_empty() {
-                values.push(text);
+            let value = match content_type {
+                "html" => {
+                    // Get the inner HTML content of the element
+                    element.html()
+                },
+                _ => {
+                    // Default to "text" - get just the text content
+                    element.text().collect::<String>()
+                }
+            };
+            
+            if !value.trim().is_empty() {
+                values.push(value.trim().to_string());
             }
         }
 

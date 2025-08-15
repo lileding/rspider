@@ -226,4 +226,29 @@ impl PageDb {
         
         Ok((total_pages, extracted_pages))
     }
+
+    pub async fn list_pages_matching_regex(&self, regex_pattern: &str) -> Result<Vec<String>> {
+        use regex::Regex;
+        
+        // Compile the regex pattern
+        let re = Regex::new(regex_pattern)
+            .map_err(|e| crate::error::Error::Parse(format!("Invalid regex pattern: {}", e)))?;
+        
+        let conn = self.conn.lock().unwrap();
+        // Get all successful pages and filter by regex in Rust
+        let mut stmt = conn.prepare(
+            "SELECT url FROM pages 
+             WHERE http_code >= 200 AND http_code < 400"
+        )?;
+        
+        let urls = stmt.query_map([], |row| {
+            row.get::<_, String>(0)
+        })?
+        .filter_map(|result| {
+            result.ok().filter(|url| re.is_match(url))
+        })
+        .collect::<Vec<String>>();
+        
+        Ok(urls)
+    }
 }

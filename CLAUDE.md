@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-RSpider is an async web crawler built in Rust using the Actix actor framework. It crawls websites, extracts structured data using CSS/XPath selectors, and stores pages and links in SQLite databases.
+RSpider is an async web crawler built in Rust using the Actix actor framework. It crawls websites, extracts structured data using CSS selectors, and stores pages and links in SQLite databases.
 
 ## Build and Development Commands
 

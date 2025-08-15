@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use crate::extractor::{ExtractorPattern, XPathRule};
+use crate::extractor::{ExtractorPattern, CssRule};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -44,7 +44,7 @@ pub struct ExtractorConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatternConfig {
     pub url_pattern: String,
-    pub rules: Vec<XPathRule>,
+    pub rules: Vec<CssRule>,
 }
 
 fn default_interval() -> u64 {

@@ -61,6 +61,7 @@ enum Commands {
     Pages,
     View { url: String },
     Stat,
+    Extract { url_pattern: String },
 }
 
 fn resolve_path(root: &Path, relative: &str) -> PathBuf {
@@ -122,6 +123,7 @@ fn main() -> Result<()> {
             Commands::Pages => list_pages(config_path, save_path).await,
             Commands::View { url } => view_page(config_path, save_path, url).await,
             Commands::Stat => show_statistics(config_path, save_path).await,
+            Commands::Extract { url_pattern } => extract_pages(config_path, save_path, url_pattern).await,
         }
     });
     
@@ -210,9 +212,6 @@ async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf, 
     
     // Stop the actor system
     System::current().stop();
-    
-    // Give actors time to shut down cleanly
-    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
     
     remove_pidfile(&pidfile)?;
     Ok(())
@@ -417,6 +416,65 @@ async fn show_statistics(_config_path: PathBuf, save_path: PathBuf) -> Result<()
         let extract_percentage = (extracted_pages as f64 / total_pages as f64) * 100.0;
         println!("Extract progress:   {:>5.1}%", extract_percentage);
     }
+    
+    Ok(())
+}
+
+async fn extract_pages(config_path: PathBuf, save_path: PathBuf, url_pattern: String) -> Result<()> {
+    use rspider::messages::SelectPagesMatching;
+    
+    info!("Loading config from: {:?}", config_path);
+    let mut config = Config::from_file(config_path.to_str().unwrap())?;
+    
+    // Override save_path with CLI argument
+    config.save_path = save_path.to_str().unwrap().to_string();
+    
+    info!("Starting extraction for pages matching: {}", url_pattern);
+    
+    // Create Saver actor
+    let saver = match Saver::new(config.clone()) {
+        Ok(s) => s.start(),
+        Err(e) => {
+            error!("Failed to create Saver: {}", e);
+            return Err(e);
+        }
+    };
+    
+    // Create Extractor actor
+    let extractor = match Extractor::new(config.clone(), saver.clone()) {
+        Ok(e) => e.start(),
+        Err(e) => {
+            error!("Failed to create Extractor: {}", e);
+            return Err(e);
+        }
+    };
+    
+    // Create Selector actor
+    let selector = match Selector::new(config.clone(), extractor.clone()) {
+        Ok(s) => s.start(),
+        Err(e) => {
+            error!("Failed to create Selector: {}", e);
+            return Err(e);
+        }
+    };
+    
+    // Send the pattern to selector to process matching pages
+    selector.do_send(SelectPagesMatching(url_pattern.clone()));
+    
+    info!("Sent SelectPagesMatching message to selector");
+    
+    // Wait for Ctrl+C like run_spider does
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {
+            info!("Received SIGINT (Ctrl+C), stopping extraction");
+        }
+        _ = wait_for_sigterm() => {
+            info!("Received SIGTERM, stopping extraction");
+        }
+    }
+    
+    // Stop the actor system
+    System::current().stop();
     
     Ok(())
 }

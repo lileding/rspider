@@ -54,8 +54,25 @@ url_pattern = "^https://m.newsmth.net/article/([a-zA-Z0-9-]+)/([0-9]+)"
 
 [[extractor.patterns.rules]]
 name = "title"
-xpath = "//*[@id=\"m_main\"]/ul/li[1]"
+selector = "title"
 
 [[extractor.patterns.rules]]
 name = "board"
-xpath = "//*[@id=\"wraper\"]/div[2]/text()"
+selector = "#wraper > div:nth-child(2)"
+
+[[extractor.patterns.rules]]
+name = "threads.level"
+selector = "#m_main > ul > li > div.nav.hl > div:nth-child(1) > a:nth-child(1)"
+
+[[extractor.patterns.rules]]
+name = "threads.author"
+selector = "#m_main > ul > li > div.nav.hl > div:nth-child(1) > a:nth-child(2)"
+
+[[extractor.patterns.rules]]
+name = "threads.time"
+selector = "#m_main > ul > li > div.nav.hl > div:nth-child(1) > a:nth-child(3)"
+
+[[extractor.patterns.rules]]
+name = "threads.content"
+selector = "#m_main > ul > li > div.sp"
+content = "html"  # Extract HTML content instead of just text

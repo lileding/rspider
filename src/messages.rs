@@ -35,6 +35,11 @@ pub struct SelectLinks;
 #[rtype(result = "()")]
 pub struct SelectPages;
 
+/// Request to select pages matching a regex pattern for extraction
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct SelectPagesMatching(pub String);
+
 /// Stop message for graceful shutdown
 #[derive(Message)]
 #[rtype(result = "()")]

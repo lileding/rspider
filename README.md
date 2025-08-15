@@ -60,10 +60,10 @@ deny = [".*\\.(jpg|png|gif|pdf)$"]
 url_pattern = "https://example\\.com/articles/.*"
 [[extractor.patterns.rules]]
 name = "title"
-xpath = "//h1[@class='article-title']"
+selector = "h1.article-title"
 [[extractor.patterns.rules]]
 name = "content"
-xpath = "//div[@class='article-content']"
+selector = "div.article-content"
 ```
 
 2. Run the crawler:
@@ -173,15 +173,15 @@ url_pattern = "https://example\\.com/products/.*"
 
 [[extractor.patterns.rules]]
 name = "product_name"
-xpath = "//h1[@class='product-title']"
+selector = "h1.product-title"
 
 [[extractor.patterns.rules]]
 name = "price"
-xpath = "//span[@class='price']"
+selector = "span.price"
 
 [[extractor.patterns.rules]]
 name = "description"
-xpath = "//div[@class='product-description']"
+selector = "div.product-description"
 ```
 
 ## Development
