@@ -9,6 +9,7 @@ use rspider::extractor::Extractor;
 use rspider::linker::Linker;
 use rspider::saver::Saver;
 use rspider::selector::Selector;
+use serde_json;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -62,6 +63,7 @@ enum Commands {
     View { url: String },
     Stat,
     Extract { url_pattern: String },
+    Dump { url_pattern: String },
 }
 
 fn resolve_path(root: &Path, relative: &str) -> PathBuf {
@@ -124,6 +126,7 @@ fn main() -> Result<()> {
             Commands::View { url } => view_page(config_path, save_path, url).await,
             Commands::Stat => show_statistics(config_path, save_path).await,
             Commands::Extract { url_pattern } => extract_pages(config_path, save_path, url_pattern).await,
+            Commands::Dump { url_pattern } => dump_pages(config_path, save_path, url_pattern).await,
         }
     });
     
@@ -415,6 +418,44 @@ async fn show_statistics(_config_path: PathBuf, save_path: PathBuf) -> Result<()
     if total_pages > 0 {
         let extract_percentage = (extracted_pages as f64 / total_pages as f64) * 100.0;
         println!("Extract progress:   {:>5.1}%", extract_percentage);
+    }
+    
+    Ok(())
+}
+
+async fn dump_pages(_config_path: PathBuf, save_path: PathBuf, url_pattern: String) -> Result<()> {
+    let page_db = PageDb::new(save_path.to_str().unwrap())?;
+    
+    // Find all pages matching the pattern
+    let matching_urls = page_db.list_pages_matching_regex(&url_pattern).await?;
+    
+    if matching_urls.is_empty() {
+        eprintln!("No pages found matching pattern: {}", url_pattern);
+        return Ok(());
+    }
+    
+    eprintln!("Dumping {} pages matching pattern: {}", matching_urls.len(), url_pattern);
+    
+    // Output as newline-delimited JSON (NDJSON) - one JSON object per line
+    // This is much more efficient for large datasets and can be streamed
+    for url in matching_urls {
+        if let Ok(Some(page_data)) = page_db.get_page(&url).await {
+            // Create a JSON object for this page
+            let page_json = serde_json::json!({
+                "url": page_data.url,
+                "http_code": page_data.http_code,
+                "last_crawled": page_data.last_crawled,
+                "last_updated": page_data.last_updated,
+                "fields": page_data.fields,
+                // Optionally include content (might be large)
+                // "content": page_data.content,
+            });
+            
+            // Output one JSON object per line (NDJSON format)
+            if let Ok(json_line) = serde_json::to_string(&page_json) {
+                println!("{}", json_line);
+            }
+        }
     }
     
     Ok(())
