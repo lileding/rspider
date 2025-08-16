@@ -9,18 +9,18 @@ seed_urls = [
 # iOS Safari User Agent (iPhone 15 Pro, iOS 17)
 user_agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
-# Select URLs every 60 seconds
+# Select URLs every 10 seconds
 link_select_interval = 10
 
 # Re-crawl URLs after 3600 seconds (1 hour) cooldown period
 link_crawl_interval = 3600
 
-link_batch_size = 1000
+link_batch_size = 200
 
-# Select Pages every 10 seconds
-page_select_interval = 10
+# Select Pages every 3 seconds
+page_select_interval = 3
 
-page_batch_size = 200
+page_batch_size = 100
 
 # Link filtering rules
 [link]

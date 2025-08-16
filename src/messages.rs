@@ -7,17 +7,42 @@ use std::collections::HashMap;
 #[rtype(result = "()")]
 pub struct CrawlUrl(pub String);
 
-/// Page data with content and extracted information
+/// Page view data - raw crawled content
 #[derive(Message, Clone, Debug, Serialize, Deserialize)]
 #[rtype(result = "()")]
-pub struct PageData {
+pub struct PageView {
     pub url: String,
-    pub http_code: u16,
-    pub content: String,
     pub last_crawled: i64,
     pub last_updated: Option<i64>,
-    pub fields: HashMap<String, Vec<String>>,
+    pub http_code: u16,
+    pub content: Option<String>,
+}
+
+impl PageView {
+    pub fn is_valid_page(&self) -> bool {
+        self.http_code >= 200 && self.http_code < 400 && self.content.is_some()
+    }
+}
+
+/// Page structure data - extracted links and fields
+#[derive(Message, Clone, Debug, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct PageStruct {
+    pub url: String,
     pub links: Vec<String>,
+    pub fields: HashMap<String, String>,
+}
+
+/// Complete page data - combination of PageView and PageStruct
+#[derive(Message, Clone, Debug, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct PageContent {
+    pub url: String,
+    pub last_crawled: i64,
+    pub last_updated: Option<i64>,
+    pub http_code: u16,
+    pub content: String,
+    pub fields: HashMap<String, String>,
 }
 
 /// Inject a link into the system (for seed URLs)

@@ -1,6 +1,6 @@
 use actix::prelude::*;
 use crate::config::Config;
-use crate::messages::{SelectPages, SelectPagesMatching, PageData};
+use crate::messages::{SelectPages, SelectPagesMatching};
 use crate::pagedb::PageDb;
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,28 +51,29 @@ impl Actor for Selector {
 
 impl Selector {
     async fn send_pages_to_extractor(page_db: Arc<PageDb>, extractor: Addr<crate::extractor::Extractor>, urls: Vec<String>) {
-        if !urls.is_empty() {
-            info!("Sending {} pages for extraction", urls.len());
-            
-            for url in urls {
-                if let Ok(Some(db_page_data)) = page_db.get_page(&url).await {
-                    // Convert database PageData to message PageData
-                    let msg_page_data = PageData {
-                        url: db_page_data.url,
-                        http_code: db_page_data.http_code,
-                        content: db_page_data.content,
-                        last_crawled: db_page_data.last_crawled,
-                        last_updated: db_page_data.last_updated,
-                        fields: db_page_data.fields,
-                        links: db_page_data.links,
-                    };
-                    extractor.do_send(msg_page_data);
-                } else {
-                    debug!("Could not fetch page data for {}", url);
+        if urls.is_empty() {
+            debug!("No pages to extract");
+            return;
+        }
+
+        info!("Sending {} pages for extraction", urls.len());
+        for url in urls {
+            match page_db.get_page_content(&url).await {
+                Ok(Some(page_content)) => {
+                    if let Err(e) = extractor.send(page_content).await {
+                        error!("Failed to send page to extractor: {}", e);
+                        // If we fail to send, we stop trying for this batch
+                        // The page will be picked up in the next selection cycle
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    debug!("Could not find page data for {} in DB, it may have been deleted.", url);
+                }
+                Err(e) => {
+                    error!("Could not fetch page data for {}: {}", url, e);
                 }
             }
-        } else {
-            debug!("No pages to extract");
         }
     }
 }
@@ -125,5 +126,5 @@ impl Handler<SelectPagesMatching> for Selector {
             }
             .into_actor(self),
         )
-    }
+   }
 }

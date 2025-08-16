@@ -52,7 +52,7 @@ cargo build --release
 The codebase uses the Actix actor framework with:
 - Built-in message passing and lifecycle management
 - Automatic supervision and fault tolerance
-- Async message handlers with ResponseActFuture
+- Async message handlers with ResponseFuture (simplified from ResponseActFuture)
 - Periodic task scheduling with ctx.run_interval()
 
 Key principles:
@@ -64,18 +64,19 @@ Key principles:
 
 ### Core Actors
 
-1. **Crawler** (`src/crawler.rs`): Fetches web pages, processes URLs one at a time
-2. **Extractor** (`src/extractor.rs`): Extracts both links and structured data from HTML (single parse)
-3. **Linker** (`src/linker.rs`): Periodically selects unvisited URLs from LinkDb, sends them one by one to Crawler using a queue
+1. **Crawler** (`src/crawler.rs`): Fetches web pages, handles all errors gracefully, always marks URLs as crawled (HTTP 0 for content errors, HTTP 999 for network errors)
+2. **Extractor** (`src/extractor.rs`): Extracts both links and structured data from HTML (single parse), uses static methods for extraction logic
+3. **Linker** (`src/linker.rs`): Periodically selects unvisited URLs from LinkDb, sends them to Crawler with proper backpressure handling
 4. **Saver** (`src/saver.rs`): Persists pages and extracted links to databases, handles seed URL injection
-5. **Selector** (`src/selector.rs`): Periodically selects pages needing extraction, sends them one by one to Extractor using a queue
+5. **Selector** (`src/selector.rs`): Periodically selects pages needing extraction, sends them to Extractor
 
 ### Message Types (in `messages.rs`)
 - `CrawlUrl(String)`: Single URL to crawl
-- `PageData`: Page with content, HTTP status, extracted data and links
+- `PageData`: Page with content, HTTP status, extracted data and links (includes `is_valid_page()` helper)
 - `InjectLink(String)`: Seed URL to inject into the system
 - `SelectLinks`: Trigger link selection in Linker
 - `SelectPages`: Trigger page selection in Selector
+- `SelectPagesMatching(String)`: Select pages matching a regex pattern for extraction
 - `Stop`: Stop message for graceful shutdown
 
 ### Message Flow
@@ -122,15 +123,17 @@ Configuration is in TOML format with:
 
 ## Important Implementation Details
 
-- Actors implement the Actix `Actor` trait and message handlers
+- Actors implement the Actix `Actor` trait and message handlers using ResponseFuture for async operations
 - Actors trigger initial work in `started()` method, then continue periodically
-- `save_link()` updates crawl timestamps, `save_links()` only inserts new links
-- Extractor parses HTML once to extract both links and structured data
+- `save_link()` updates crawl timestamps intelligently (only if newer), `save_links()` batch inserts with same logic
+- Extractor uses static methods for extraction logic and validates pages with `is_valid_page()` before extraction
 - Saver handles both PageData messages (from Crawler/Extractor) and InjectLink messages (seed URLs)
 - Link struct is defined in `saver.rs` as it's only used for database operations
 - LinkFilter validates URLs against allow/deny regex patterns
-- Critical bug fix: discovered links no longer overwrite existing crawl timestamps
+- **Critical fix**: Crawler always marks URLs as crawled even on failure to prevent infinite retry loops
+- **Critical fix**: LinkDb only updates `last_crawled` if the new timestamp is more recent
 - Pages are intentionally saved before extraction to support re-extraction strategies
+- PageDb merges fields when updating existing pages to preserve previously extracted data
 
 ## Testing Focus Areas
 

@@ -37,18 +37,22 @@ impl LinkDb {
         })
     }
 
-    pub async fn save_link(&self, link: &Link) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        
-        // Use INSERT OR REPLACE but preserve discovered_at if it already exists
+    // The core, robust logic for saving a link, to be called by public methods.
+    fn save_link_unlocked(&self, conn: &Connection, link: &Link) -> Result<()> {
         conn.execute(
             "INSERT INTO links (url, discovered_at, last_crawled) 
              VALUES (?1, ?2, ?3)
              ON CONFLICT(url) DO UPDATE SET
-                last_crawled = excluded.last_crawled",
+                last_crawled = excluded.last_crawled
+             WHERE links.last_crawled IS NULL OR links.last_crawled < excluded.last_crawled",
             params![link.url, link.discovered_at, link.last_crawled],
         )?;
-        
+        Ok(())
+    }
+
+    pub async fn save_link(&self, link: &Link) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        self.save_link_unlocked(&conn, link)?;
         debug!("Saved link: {}", link.url);
         Ok(())
     }
@@ -57,18 +61,12 @@ impl LinkDb {
         let conn = self.conn.lock().unwrap();
         let tx = conn.unchecked_transaction()?;
         
-        for link in links {
-            // For newly discovered links, don't overwrite last_crawled if it exists
-            tx.execute(
-                "INSERT INTO links (url, discovered_at, last_crawled) 
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(url) DO NOTHING",
-                params![link.url, link.discovered_at, link.last_crawled],
-            )?;
-            debug!("Saved link: {}", link.url);
+        for link in &links {
+            self.save_link_unlocked(&tx, link)?;
         }
         
         tx.commit()?;
+        debug!("Saved {} links", links.len());
         Ok(())
     }
 
@@ -108,7 +106,8 @@ impl LinkDb {
         let mut stmt = conn.prepare(
             "SELECT url FROM links 
              WHERE last_crawled IS NULL 
-                OR (? - last_crawled) > ?"
+                OR (? - last_crawled) > ?
+             ORDER BY RANDOM()"
         )?;
         
         let links = stmt.query_map(params![now, cooldown], |row| {

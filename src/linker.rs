@@ -68,7 +68,11 @@ impl Handler<SelectLinks> for Linker {
                             info!("Selecting {} links for crawling", selected_count);
                             
                             for url in urls.into_iter().take(batch_size) {
-                                crawler.do_send(CrawlUrl(url));
+                                if let Err(e) = crawler.send(CrawlUrl(url)).await {
+                                    error!("Failed to send URL to crawler: {}", e);
+                                    // Stop this batch if crawler is not accepting messages
+                                    break;
+                                }
                             }
                         } else {
                             debug!("No links ready for crawling");

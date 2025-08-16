@@ -198,7 +198,9 @@ async fn run_spider(config_path: PathBuf, pidfile: PathBuf, save_path: PathBuf, 
     // Send seed URLs to Saver for injection
     info!("Injecting {} seed URLs", config.seed_urls.len());
     for url in config.seed_urls.iter() {
-        saver.do_send(InjectLink(url.clone()));
+        if let Err(e) = saver.send(InjectLink(url.clone())).await {
+            error!("Failed to inject seed URL {}: {}", url, e);
+        }
     }
     
     info!("All actors initialized and running. Press Ctrl+C to stop.");
@@ -345,25 +347,25 @@ async fn list_pages(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
 async fn view_page(_config_path: PathBuf, save_path: PathBuf, url: String) -> Result<()> {
     let page_db = PageDb::new(save_path.to_str().unwrap())?;
     
-    match page_db.get_page(&url).await? {
-        Some(page_data) => {
-            println!("URL: {}", page_data.url);
-            println!("HTTP Code: {}", page_data.http_code);
-            println!("Last crawled: {}", chrono::DateTime::from_timestamp(page_data.last_crawled, 0).unwrap());
-            if let Some(updated) = page_data.last_updated {
+    match page_db.get_page_content(&url).await? {
+        Some(page_content) => {
+            println!("URL: {}", page_content.url);
+            println!("HTTP Code: {}", page_content.http_code);
+            println!("Last crawled: {}", chrono::DateTime::from_timestamp(page_content.last_crawled, 0).unwrap());
+            if let Some(updated) = page_content.last_updated {
                 println!("Last updated: {}", chrono::DateTime::from_timestamp(updated, 0).unwrap());
             }
             println!();
             
             // Print fields
-            for (name, values) in page_data.fields {
-                println!("{}: {:?}", name, values);
+            for (name, value) in page_content.fields {
+                println!("{}: {}", name, value);
             }
             println!();
             
             // Print content
             println!("Content:");
-            println!("{}", page_data.content);
+            println!("{}", page_content.content);
         }
         None => {
             eprintln!("Page not found: {}", url);
@@ -439,16 +441,16 @@ async fn dump_pages(_config_path: PathBuf, save_path: PathBuf, url_pattern: Stri
     // Output as newline-delimited JSON (NDJSON) - one JSON object per line
     // This is much more efficient for large datasets and can be streamed
     for url in matching_urls {
-        if let Ok(Some(page_data)) = page_db.get_page(&url).await {
+        if let Ok(Some(page_content)) = page_db.get_page_content(&url).await {
             // Create a JSON object for this page
             let page_json = serde_json::json!({
-                "url": page_data.url,
-                "http_code": page_data.http_code,
-                "last_crawled": page_data.last_crawled,
-                "last_updated": page_data.last_updated,
-                "fields": page_data.fields,
+                "url": page_content.url,
+                "http_code": page_content.http_code,
+                "last_crawled": page_content.last_crawled,
+                "last_updated": page_content.last_updated,
+                "fields": page_content.fields,
                 // Optionally include content (might be large)
-                // "content": page_data.content,
+                // "content": page_content.content,
             });
             
             // Output one JSON object per line (NDJSON format)
@@ -500,7 +502,10 @@ async fn extract_pages(config_path: PathBuf, save_path: PathBuf, url_pattern: St
     };
     
     // Send the pattern to selector to process matching pages
-    selector.do_send(SelectPagesMatching(url_pattern.clone()));
+    if let Err(e) = selector.send(SelectPagesMatching(url_pattern.clone())).await {
+        error!("Failed to send SelectPagesMatching to selector: {}", e);
+        return Err(e.into());
+    }
     
     info!("Sent SelectPagesMatching message to selector");
     

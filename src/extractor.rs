@@ -1,12 +1,12 @@
 use actix::prelude::*;
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::messages::PageData;
+use crate::messages::{PageContent, PageStruct};
 use regex::Regex;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use tracing::{debug, info};
+use tracing::{debug, error, info};
 use url::Url;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,17 +41,21 @@ impl Extractor {
         })
     }
 
-    fn extract_structured_data(&self, document: &Html, url: &str) -> HashMap<String, Vec<String>> {
+    // Extract structured data - returns HashMap<String, String> with JSON serialized values
+    fn extract_structured_data(document: &Html, url: &str, patterns: &[ExtractorPattern]) -> HashMap<String, String> {
         let mut fields = HashMap::new();
 
-        for pattern in &self.patterns {
+        for pattern in patterns {
             if pattern.url_pattern.is_match(url) {
                 debug!("URL {} matches pattern, extracting data", url);
 
                 for rule in &pattern.rules {
-                    if let Ok(values) = self.extract_by_css_selector(document, &rule.selector, &rule.content) {
+                    if let Ok(values) = Self::extract_by_css_selector(document, &rule.selector, &rule.content) {
                         if !values.is_empty() {
-                            fields.insert(rule.name.clone(), values);
+                            // Serialize values to JSON string
+                            if let Ok(json_value) = serde_json::to_string(&values) {
+                                fields.insert(rule.name.clone(), json_value);
+                            }
                         }
                     }
                 }
@@ -62,22 +66,17 @@ impl Extractor {
         fields
     }
 
-    fn extract_by_css_selector(&self, document: &Html, css_selector: &str, content_type: &str) -> Result<Vec<String>> {
+    // This is now a static method.
+    fn extract_by_css_selector(document: &Html, css_selector: &str, content_type: &str) -> Result<Vec<String>> {
         let selector = Selector::parse(css_selector).map_err(|e| Error::Parse(e.to_string()))?;
 
         let mut values = Vec::new();
         for element in document.select(&selector) {
             let value = match content_type {
-                "html" => {
-                    // Get the inner HTML content of the element
-                    element.html()
-                },
-                _ => {
-                    // Default to "text" - get just the text content
-                    element.text().collect::<String>()
-                }
+                "html" => element.html(),
+                _ => element.text().collect::<String>(),
             };
-            
+
             if !value.trim().is_empty() {
                 values.push(value.trim().to_string());
             }
@@ -86,9 +85,10 @@ impl Extractor {
         Ok(values)
     }
 
-    fn extract_links(&self, document: &Html, base_url: &str) -> Vec<String> {
+    // This is now a static method.
+    fn extract_links(document: &Html, base_url: &str) -> Vec<String> {
         let mut links = Vec::new();
-        
+
         if let Ok(selector) = Selector::parse("a[href]") {
             for element in document.select(&selector) {
                 if let Some(href) = element.value().attr("href") {
@@ -102,6 +102,7 @@ impl Extractor {
         links
     }
 
+    // This is now a static method.
     fn normalize_url(url: &str, base_url: Option<&str>) -> Result<String> {
         let parsed = if let Some(base) = base_url {
             let base = Url::parse(base)?;
@@ -126,38 +127,33 @@ impl Actor for Extractor {
     }
 }
 
-impl Handler<PageData> for Extractor {
-    type Result = ();
+impl Handler<PageContent> for Extractor {
+    type Result = ResponseFuture<()>;
 
-    fn handle(&mut self, mut msg: PageData, _ctx: &mut Self::Context) -> Self::Result {
-        info!("Extracting {}", msg.url);
+    fn handle(&mut self, msg: PageContent, _ctx: &mut Self::Context) -> Self::Result {
+        let saver = self.saver.clone();
+        let patterns = self.patterns.clone();
 
-        // Only extract from successful pages
-        if msg.http_code < 200 || msg.http_code >= 400 {
-            debug!("Skipping extraction for {} (HTTP {})", msg.url, msg.http_code);
-            // Send as-is to saver
-            self.saver.do_send(msg);
-            return;
-        }
+        Box::pin(async move {
+            // Only extract from valid pages with content
+            info!("Extracting {}", msg.url);
+            let document = Html::parse_document(&msg.content);
 
-        // Parse HTML once
-        let document = Html::parse_document(&msg.content);
+            let fields = Self::extract_structured_data(&document, &msg.url, &patterns);
+            let links = Self::extract_links(&document, &msg.url);
+            debug!("Extracted {} links and {} fields from {}", links.len(), fields.len(), msg.url);
 
-        // Extract structured data
-        let fields = self.extract_structured_data(&document, &msg.url);
+            // Create PageStruct message
+            let page_struct = PageStruct {
+                url: msg.url.clone(),
+                links,
+                fields,
+            };
 
-        // Extract links
-        let links = self.extract_links(&document, &msg.url);
-        debug!("Extracted {} links from {}", links.len(), msg.url);
-
-        // Update message with extracted data
-        for (k, v) in fields {
-            msg.fields.insert(k, v);
-        }
-        msg.links = links;
-        msg.last_updated = Some(chrono::Utc::now().timestamp());
-
-        // Send to saver
-        self.saver.do_send(msg);
+            // Send to saver
+            if let Err(e) = saver.send(page_struct).await {
+                error!("Failed to send page struct to saver: {}", e);
+            }
+        })
     }
 }

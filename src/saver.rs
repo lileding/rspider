@@ -2,7 +2,7 @@ use actix::prelude::*;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::linkdb::LinkDb;
-use crate::messages::{InjectLink, PageData};
+use crate::messages::{InjectLink, PageView, PageStruct};
 use crate::pagedb::PageDb;
 use regex::Regex;
 use std::sync::Arc;
@@ -96,96 +96,93 @@ impl Actor for Saver {
 
 // Handler for InjectLink messages (seed URLs)
 impl Handler<InjectLink> for Saver {
-    type Result = ResponseActFuture<Self, ()>;
+    type Result = ResponseFuture<()>;
 
     fn handle(&mut self, msg: InjectLink, _ctx: &mut Self::Context) -> Self::Result {
         let link_db = self.link_db.clone();
         
-        Box::pin(
-            async move {
-                info!("Injecting seed URL: {}", msg.0);
-                let now = chrono::Utc::now().timestamp();
-                let link = Link {
-                    url: msg.0.clone(),
-                    discovered_at: now,
-                    last_crawled: None,
-                };
-                if let Err(e) = link_db.save_link(&link).await {
-                    error!("Failed to save injected link {}: {}", msg.0, e);
-                } else {
-                    debug!("Saved injected link: {}", msg.0);
-                }
+        Box::pin(async move {
+            info!("Injecting seed URL: {}", msg.0);
+            let now = chrono::Utc::now().timestamp();
+            let link = Link {
+                url: msg.0.clone(),
+                discovered_at: now,
+                last_crawled: None,
+            };
+            if let Err(e) = link_db.save_link(&link).await {
+                error!("Failed to save injected link {}: {}", msg.0, e);
+            } else {
+                debug!("Saved injected link: {}", msg.0);
             }
-            .into_actor(self),
-        )
+        })
     }
 }
 
-// Handler for PageData messages
-impl Handler<PageData> for Saver {
-    type Result = ResponseActFuture<Self, ()>;
+// Handler for PageView messages (from Crawler)
+impl Handler<PageView> for Saver {
+    type Result = ResponseFuture<()>;
 
-    fn handle(&mut self, msg: PageData, _ctx: &mut Self::Context) -> Self::Result {
+    fn handle(&mut self, msg: PageView, _ctx: &mut Self::Context) -> Self::Result {
+        let link_db = self.link_db.clone();
+        let page_db = self.page_db.clone();
+
+        Box::pin(async move {
+            info!("Saving page view: {} (HTTP {})", msg.url, msg.http_code);
+
+            // Update link's last_crawled timestamp
+            let link = Link {
+                url: msg.url.clone(),
+                discovered_at: msg.last_crawled, // This will be ignored in save_link
+                last_crawled: Some(msg.last_crawled),
+            };
+            if let Err(e) = link_db.save_link(&link).await {
+                error!("Failed to update link {}: {}", msg.url, e);
+            }
+
+            // Save page view to database
+            if let Err(e) = page_db.save_page_view(&msg).await {
+                error!("Failed to save page view {}: {}", msg.url, e);
+            }
+        })
+    }
+}
+
+// Handler for PageStruct messages (from Extractor)
+impl Handler<PageStruct> for Saver {
+    type Result = ResponseFuture<()>;
+
+    fn handle(&mut self, msg: PageStruct, _ctx: &mut Self::Context) -> Self::Result {
         let link_db = self.link_db.clone();
         let page_db = self.page_db.clone();
         let link_filter = self.link_filter.clone();
 
-        Box::pin(
-            async move {
-                info!("Saving page: {} (HTTP {})", msg.url, msg.http_code);
-                
-                // Update last_crawled in LinkDb
-                let link = Link {
-                    url: msg.url.clone(),
-                    discovered_at: msg.last_crawled,
-                    last_crawled: Some(msg.last_crawled),
-                };
-                if let Err(e) = link_db.save_link(&link).await {
-                    error!("Failed to update link {}: {}", msg.url, e);
-                }
+        Box::pin(async move {
+            info!("Saving page struct: {} ({} fields, {} links)", msg.url, msg.fields.len(), msg.links.len());
 
-                // Save extracted links
-                if !msg.links.is_empty() {
-                    let now = chrono::Utc::now().timestamp();
-                    let new_links: Vec<Link> = msg.links
-                        .iter()
-                        .filter(|url| link_filter.is_valid_link(url))
-                        .map(|url| Link {
-                            url: url.clone(),
-                            discovered_at: now,
-                            last_crawled: None,
-                        })
-                        .collect();
-                    
-                    if !new_links.is_empty() {
-                        if let Err(e) = link_db.save_links(new_links.clone()).await {
-                            error!("Failed to save links from {}: {}", msg.url, e);
-                        } else {
-                            info!("Saved {} valid links (from {} total) from {}", 
-                                new_links.len(), msg.links.len(), msg.url);
-                        }
-                    } else if msg.links.len() > 0 {
-                        debug!("All {} links from {} were filtered out", msg.links.len(), msg.url);
+            // Save extracted links
+            if !msg.links.is_empty() {
+                let now = chrono::Utc::now().timestamp();
+                let new_links: Vec<Link> = msg.links
+                    .iter()
+                    .filter(|url| link_filter.is_valid_link(url))
+                    .map(|url| Link {
+                        url: url.clone(),
+                        discovered_at: now,
+                        last_crawled: None,
+                    })
+                    .collect();
+                
+                if !new_links.is_empty() {
+                    if let Err(e) = link_db.save_links(new_links).await {
+                        error!("Failed to save links from {}: {}", msg.url, e);
                     }
                 }
-
-                // Convert message PageData to database PageData
-                let db_page_data = crate::pagedb::PageData {
-                    url: msg.url.clone(),
-                    http_code: msg.http_code,
-                    content: msg.content.clone(),
-                    last_crawled: msg.last_crawled,
-                    last_updated: msg.last_updated,
-                    fields: msg.fields.clone(),
-                    links: msg.links.clone(),
-                };
-
-                // Save page
-                if let Err(e) = page_db.save_or_update_page(&db_page_data).await {
-                    error!("Failed to save page {}: {}", msg.url, e);
-                }
             }
-            .into_actor(self),
-        )
+
+            // Update page fields
+            if let Err(e) = page_db.update_page_fields(&msg).await {
+                error!("Failed to update fields for {}: {}", msg.url, e);
+            }
+        })
     }
 }

@@ -13,6 +13,7 @@ pub enum Error {
     Sqlite(rusqlite::Error),
     Json(serde_json::Error),
     Toml(toml::de::Error),
+    Mailbox(actix::MailboxError),
 }
 
 impl fmt::Display for Error {
@@ -29,6 +30,7 @@ impl fmt::Display for Error {
             Error::Sqlite(e) => write!(f, "SQLite error: {}", e),
             Error::Json(e) => write!(f, "JSON error: {}", e),
             Error::Toml(e) => write!(f, "TOML error: {}", e),
+            Error::Mailbox(e) => write!(f, "Mailbox error: {}", e),
         }
     }
 }
@@ -74,6 +76,12 @@ impl From<toml::de::Error> for Error {
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for Error {
     fn from(err: tokio::sync::mpsc::error::SendError<T>) -> Self {
         Error::Channel(format!("Failed to send message: {}", err))
+    }
+}
+
+impl From<actix::MailboxError> for Error {
+    fn from(err: actix::MailboxError) -> Self {
+        Error::Mailbox(err)
     }
 }
 
