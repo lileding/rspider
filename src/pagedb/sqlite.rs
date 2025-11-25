@@ -1,23 +1,25 @@
 use crate::error::Result;
 use crate::messages::{PageView, PageStruct, PageContent};
+use super::PageDb;
+use async_trait::async_trait;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use tracing::debug;
 
-pub struct PageDb {
-    conn: Arc<Mutex<Connection>>,
+pub struct SqlitePageDb {
+    conn: Mutex<Connection>,
 }
 
-impl PageDb {
+impl SqlitePageDb {
     pub fn new(path: &str) -> Result<Self> {
         let db_path = format!("{}/pages.db", path);
         let conn = Connection::open(&db_path)?;
-        
+
         // Enable WAL mode for concurrent reads
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        
+
         // Create pages table (content is nullable)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS pages (
@@ -30,7 +32,7 @@ impl PageDb {
             )",
             [],
         )?;
-        
+
         // Create fields table
         conn.execute(
             "CREATE TABLE IF NOT EXISTS fields (
@@ -42,20 +44,20 @@ impl PageDb {
             )",
             [],
         )?;
-        
+
         // Create indexes
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_url ON pages(url)",
             [],
         )?;
-        
+
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_fields_url ON fields(url)",
             [],
         )?;
-        
+
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn: Mutex::new(conn),
         })
     }
 
@@ -64,11 +66,14 @@ impl PageDb {
         hasher.update(url.as_bytes());
         hex::encode(hasher.finalize())
     }
+}
 
-    pub async fn save_page_view(&self, page_view: &PageView) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+#[async_trait]
+impl PageDb for SqlitePageDb {
+    async fn save_page_view(&self, page_view: &PageView) -> Result<()> {
+        let conn = self.conn.lock()?;
         let key = Self::url_to_key(&page_view.url);
-        
+
         conn.execute(
             "INSERT INTO pages (url_hash, url, http_code, content, last_crawled, last_updated)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -78,17 +83,17 @@ impl PageDb {
                 last_crawled = excluded.last_crawled",
             params![key, page_view.url, page_view.http_code, &page_view.content, page_view.last_crawled, page_view.last_updated],
         )?;
-        
+
         debug!("Saved page view: {}", page_view.url);
         Ok(())
     }
-    
-    pub async fn update_page_fields(&self, page_struct: &PageStruct) -> Result<()> {
+
+    async fn update_page_fields(&self, page_struct: &PageStruct) -> Result<()> {
         let now = chrono::Utc::now().timestamp();
 
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock()?;
         let tx = conn.unchecked_transaction()?;
-       
+
         tx.execute(
             "UPDATE pages SET last_updated = ?1 WHERE url = ?2",
             params![now, page_struct.url])?;
@@ -101,20 +106,19 @@ impl PageDb {
                 params![&page_struct.url, key, value],
             )?;
         }
-        
+
         tx.commit()?;
         debug!("Updated fields for: {}", page_struct.url);
         Ok(())
     }
-    
 
-    pub async fn get_page_content(&self, url: &str) -> Result<Option<PageContent>> {
-        let conn = self.conn.lock().unwrap();
+    async fn get_page_content(&self, url: &str) -> Result<Option<PageContent>> {
+        let conn = self.conn.lock()?;
         let key = Self::url_to_key(url);
-        
+
         // Get page data
         let page_result = conn.query_row(
-            "SELECT url, http_code, content, last_crawled, last_updated 
+            "SELECT url, http_code, content, last_crawled, last_updated
              FROM pages WHERE url_hash = ?1",
             params![key],
             |row| {
@@ -128,43 +132,43 @@ impl PageDb {
                 })
             },
         );
-        
+
         let mut page_content = match page_result {
             Ok(p) => p,
             Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        
+
         // Get fields
         let mut stmt = conn.prepare("SELECT key, value FROM fields WHERE url = ?1")?;
         let fields = stmt.query_map(params![url], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        
+
         for field in fields {
             let (key, value) = field?;
             page_content.fields.insert(key, value);
         }
-        
+
         Ok(Some(page_content))
     }
 
-    pub async fn list_all_urls(&self) -> Result<Vec<String>> {
-        let conn = self.conn.lock().unwrap();
+    async fn list_all_urls(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock()?;
         let mut stmt = conn.prepare("SELECT url FROM pages")?;
-        
+
         let urls = stmt.query_map([], |row| {
             row.get(0)
         })?
         .collect::<std::result::Result<Vec<String>, _>>()?;
-        
+
         Ok(urls)
     }
-    
-    pub async fn list_all_pages_with_info(&self) -> Result<Vec<(String, u16, i64, Option<i64>)>> {
-        let conn = self.conn.lock().unwrap();
+
+    async fn list_all_pages_with_info(&self) -> Result<Vec<(String, u16, i64, Option<i64>)>> {
+        let conn = self.conn.lock()?;
         let mut stmt = conn.prepare("SELECT url, http_code, last_crawled, last_updated FROM pages WHERE http_code >= 200 AND http_code < 400 ORDER BY last_crawled DESC")?;
-        
+
         let pages = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -174,76 +178,70 @@ impl PageDb {
             ))
         })?
         .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()?;
-        
+
         Ok(pages)
     }
-    
-    pub async fn list_successful_urls(&self) -> Result<Vec<String>> {
-        let conn = self.conn.lock().unwrap();
+
+    async fn list_successful_urls(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock()?;
         let mut stmt = conn.prepare("SELECT url FROM pages WHERE http_code >= 200 AND http_code < 400")?;
-        
+
         let urls = stmt.query_map([], |row| {
             row.get(0)
         })?
         .collect::<std::result::Result<Vec<String>, _>>()?;
-        
+
         Ok(urls)
     }
-    
-    pub async fn list_pages_needing_extraction(&self, limit: usize) -> Result<Vec<String>> {
-        let conn = self.conn.lock().unwrap();
-        // Select successful pages where extraction hasn't been done yet or is outdated
-        // (last_updated is NULL or <= last_crawled means fields haven't been extracted from latest content)
+
+    async fn list_pages_needing_extraction(&self, limit: usize) -> Result<Vec<String>> {
+        let conn = self.conn.lock()?;
         let mut stmt = conn.prepare(
-            "SELECT url FROM pages 
-             WHERE http_code >= 200 AND http_code < 400 
-             AND content IS NOT NULL 
+            "SELECT url FROM pages
+             WHERE http_code >= 200 AND http_code < 400
+             AND content IS NOT NULL
              AND (last_updated IS NULL OR last_updated <= last_crawled)
              LIMIT ?1"
         )?;
-        
+
         let urls = stmt.query_map([limit], |row| {
             row.get(0)
         })?
         .collect::<std::result::Result<Vec<String>, _>>()?;
-        
+
         Ok(urls)
     }
 
-    pub async fn get_statistics(&self) -> Result<(usize, usize)> {
-        let conn = self.conn.lock().unwrap();
-        
-        // Total pages (successful crawls)
+    async fn get_statistics(&self) -> Result<(usize, usize)> {
+        let conn = self.conn.lock()?;
+
         let total_pages: usize = conn.query_row(
             "SELECT COUNT(*) FROM pages WHERE http_code >= 200 AND http_code < 400",
             [],
             |row| row.get(0),
         )?;
-        
-        // Extracted pages (have last_updated timestamp > last_crawled)
+
         let extracted_pages: usize = conn.query_row(
             "SELECT COUNT(*) FROM pages WHERE http_code >= 200 AND http_code < 400 AND last_updated IS NOT NULL AND last_updated > last_crawled",
             [],
             |row| row.get(0),
         )?;
-        
+
         Ok((total_pages, extracted_pages))
     }
 
-    pub async fn list_pages_matching_regex(&self, regex_pattern: &str) -> Result<Vec<String>> {
+    async fn list_pages_matching_regex(&self, regex_pattern: &str) -> Result<Vec<String>> {
         use regex::Regex;
-        
-        // Compile the regex pattern
+
         let re = Regex::new(regex_pattern)
             .map_err(|e| crate::error::Error::Parse(format!("Invalid regex pattern: {}", e)))?;
-        
-        let conn = self.conn.lock().unwrap();
-        // Get all successful pages and filter by regex in Rust
+
+        let conn = self.conn.lock()?;
         let mut stmt = conn.prepare(
-            "SELECT url FROM pages 
+            "SELECT url FROM pages
              WHERE http_code >= 200 AND http_code < 400"
         )?;
-        
+
         let urls = stmt.query_map([], |row| {
             row.get::<_, String>(0)
         })?
@@ -251,7 +249,7 @@ impl PageDb {
             result.ok().filter(|url| re.is_match(url))
         })
         .collect::<Vec<String>>();
-        
+
         Ok(urls)
     }
 }

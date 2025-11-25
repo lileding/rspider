@@ -1,14 +1,14 @@
 use actix::prelude::*;
 use crate::config::Config;
 use crate::messages::{SelectPages, SelectPagesMatching};
-use crate::pagedb::PageDb;
+use crate::pagedb::{self, PageDb};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, error, info};
 
 pub struct Selector {
     config: Config,
-    page_db: Arc<PageDb>,
+    page_db: Arc<dyn PageDb>,
     extractor: Addr<crate::extractor::Extractor>,
 }
 
@@ -17,7 +17,7 @@ impl Selector {
         config: Config,
         extractor: Addr<crate::extractor::Extractor>,
     ) -> crate::error::Result<Self> {
-        let page_db = Arc::new(PageDb::new(&config.save_path)?);
+        let page_db = pagedb::new(&config.storage.backend, &config.save_path)?;
         Ok(Self {
             config,
             page_db,
@@ -50,7 +50,7 @@ impl Actor for Selector {
 }
 
 impl Selector {
-    async fn send_pages_to_extractor(page_db: Arc<PageDb>, extractor: Addr<crate::extractor::Extractor>, urls: Vec<String>) {
+    async fn send_pages_to_extractor(page_db: Arc<dyn PageDb>, extractor: Addr<crate::extractor::Extractor>, urls: Vec<String>) {
         if urls.is_empty() {
             debug!("No pages to extract");
             return;

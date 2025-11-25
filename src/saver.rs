@@ -1,9 +1,9 @@
 use actix::prelude::*;
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::linkdb::LinkDb;
+use crate::linkdb::{self, LinkDb};
 use crate::messages::{InjectLink, PageView, PageStruct};
-use crate::pagedb::PageDb;
+use crate::pagedb::{self, PageDb};
 use regex::Regex;
 use std::sync::Arc;
 use tracing::{debug, error, info};
@@ -63,17 +63,18 @@ impl LinkFilter {
 }
 
 pub struct Saver {
-    link_db: Arc<LinkDb>,
-    page_db: Arc<PageDb>,
+    link_db: Arc<dyn LinkDb>,
+    page_db: Arc<dyn PageDb>,
     link_filter: Arc<LinkFilter>,
 }
 
 impl Saver {
     pub fn new(config: Config) -> Result<Self> {
-        let link_db = Arc::new(LinkDb::new(&config.save_path)?);
-        let page_db = Arc::new(PageDb::new(&config.save_path)?);
+        let backend = &config.storage.backend;
+        let link_db = linkdb::new(backend, &config.save_path)?;
+        let page_db = pagedb::new(backend, &config.save_path)?;
         let link_filter = Arc::new(LinkFilter::new(config.link.allow, config.link.deny)?);
-        
+
         Ok(Self {
             link_db,
             page_db,

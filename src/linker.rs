@@ -1,6 +1,6 @@
 use actix::prelude::*;
 use crate::config::Config;
-use crate::linkdb::LinkDb;
+use crate::linkdb::{self, LinkDb};
 use crate::messages::{CrawlUrl, SelectLinks};
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,7 +8,7 @@ use tracing::{debug, error, info};
 
 pub struct Linker {
     config: Config,
-    link_db: Arc<LinkDb>,
+    link_db: Arc<dyn LinkDb>,
     crawler: Addr<crate::crawler::Crawler>,
 }
 
@@ -17,7 +17,7 @@ impl Linker {
         config: Config,
         crawler: Addr<crate::crawler::Crawler>,
     ) -> crate::error::Result<Self> {
-        let link_db = Arc::new(LinkDb::new(&config.save_path)?);
+        let link_db = linkdb::new(&config.storage.backend, &config.save_path)?;
         Ok(Self {
             config,
             link_db,

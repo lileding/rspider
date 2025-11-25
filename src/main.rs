@@ -1,8 +1,8 @@
 use actix::prelude::*;
 use clap::{Parser, Subcommand};
 use rspider::{Config, Result};
-use rspider::linkdb::LinkDb;
-use rspider::pagedb::PageDb;
+use rspider::linkdb;
+use rspider::pagedb;
 use rspider::messages::InjectLink;
 use rspider::crawler::Crawler;
 use rspider::extractor::Extractor;
@@ -291,7 +291,7 @@ async fn stop_spider(pidfile: PathBuf) -> Result<()> {
 }
 
 async fn list_links(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
-    let link_db = LinkDb::new(save_path.to_str().unwrap())?;
+    let link_db = linkdb::new("sqlite", save_path.to_str().unwrap())?;
     
     let links = link_db.get_all_links_with_info().await?;
     println!("Found {} links in database", links.len());
@@ -318,7 +318,7 @@ async fn list_links(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
 }
 
 async fn list_pages(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
-    let page_db = PageDb::new(save_path.to_str().unwrap())?;
+    let page_db = pagedb::new("sqlite", save_path.to_str().unwrap())?;
     
     let pages = page_db.list_all_pages_with_info().await?;
     println!("Found {} pages in database", pages.len());
@@ -345,7 +345,7 @@ async fn list_pages(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
 }
 
 async fn view_page(_config_path: PathBuf, save_path: PathBuf, url: String) -> Result<()> {
-    let page_db = PageDb::new(save_path.to_str().unwrap())?;
+    let page_db = pagedb::new("sqlite", save_path.to_str().unwrap())?;
     
     match page_db.get_page_content(&url).await? {
         Some(page_content) => {
@@ -390,8 +390,8 @@ fn remove_pidfile(pidfile: &Path) -> Result<()> {
 }
 
 async fn show_statistics(_config_path: PathBuf, save_path: PathBuf) -> Result<()> {
-    let link_db = LinkDb::new(save_path.to_str().unwrap())?;
-    let page_db = PageDb::new(save_path.to_str().unwrap())?;
+    let link_db = linkdb::new("sqlite", save_path.to_str().unwrap())?;
+    let page_db = pagedb::new("sqlite", save_path.to_str().unwrap())?;
     
     let (total_links, crawled_links) = link_db.get_statistics().await?;
     let (total_pages, extracted_pages) = page_db.get_statistics().await?;
@@ -426,7 +426,7 @@ async fn show_statistics(_config_path: PathBuf, save_path: PathBuf) -> Result<()
 }
 
 async fn dump_pages(_config_path: PathBuf, save_path: PathBuf, url_pattern: String) -> Result<()> {
-    let page_db = PageDb::new(save_path.to_str().unwrap())?;
+    let page_db = pagedb::new("sqlite", save_path.to_str().unwrap())?;
     
     // Find all pages matching the pattern
     let matching_urls = page_db.list_pages_matching_regex(&url_pattern).await?;

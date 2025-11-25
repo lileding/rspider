@@ -24,8 +24,28 @@ pub struct Config {
     pub page_select_interval: u64,  // How often to select pages for extraction (seconds)
     #[serde(default = "default_batch_size")]
     pub page_batch_size: usize,  // Number of pages to send to extractor at once
+    #[serde(default)]
+    pub storage: StorageConfig,
     pub link: LinkConfig,
     pub extractor: ExtractorConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageConfig {
+    #[serde(default = "default_storage_backend")]
+    pub backend: String,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            backend: default_storage_backend(),
+        }
+    }
+}
+
+fn default_storage_backend() -> String {
+    "sqlite".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

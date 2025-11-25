@@ -7,6 +7,7 @@ pub enum Error {
     Parse(String),
     Config(String),
     Channel(String),
+    Lock(String),
     Io(std::io::Error),
     Url(url::ParseError),
     Reqwest(reqwest::Error),
@@ -24,6 +25,7 @@ impl fmt::Display for Error {
             Error::Parse(e) => write!(f, "Parse error: {}", e),
             Error::Config(e) => write!(f, "Config error: {}", e),
             Error::Channel(e) => write!(f, "Channel error: {}", e),
+            Error::Lock(e) => write!(f, "Lock error: {}", e),
             Error::Io(e) => write!(f, "IO error: {}", e),
             Error::Url(e) => write!(f, "URL error: {}", e),
             Error::Reqwest(e) => write!(f, "Request error: {}", e),
@@ -82,6 +84,12 @@ impl<T> From<tokio::sync::mpsc::error::SendError<T>> for Error {
 impl From<actix::MailboxError> for Error {
     fn from(err: actix::MailboxError) -> Self {
         Error::Mailbox(err)
+    }
+}
+
+impl<T> From<std::sync::PoisonError<T>> for Error {
+    fn from(err: std::sync::PoisonError<T>) -> Self {
+        Error::Lock(err.to_string())
     }
 }
 
